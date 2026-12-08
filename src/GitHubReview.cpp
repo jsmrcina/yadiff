@@ -70,6 +70,8 @@ GitHubReview::Comment fromJson(const QJsonObject &o)
     c.body = o.value(QStringLiteral("body")).toString();
     c.createdAt = o.value(QStringLiteral("created_at")).toString();
     c.url = o.value(QStringLiteral("html_url")).toString();
+    c.nodeId = o.value(QStringLiteral("node_id")).toString();
+    c.likes = o.value(QStringLiteral("reactions")).toObject().value(QStringLiteral("+1")).toInt();
     return c;
 }
 
@@ -103,7 +105,20 @@ QString statusName(ThreadStatus status)
     return {};
 }
 
-QHash<qint64, ThreadState> parseThreadStates(const QByteArray &json, QString *nextCursor)
+namespace {
+// A comment's id in GraphQL: fullDatabaseId (a string, 64-bit) or the older databaseId.
+qint64 commentDatabaseId(const QJsonObject &c)
+{
+    const QJsonValue full = c.value(QStringLiteral("fullDatabaseId"));
+    if (full.isString())
+        return full.toString().toLongLong();
+    if (full.isDouble())
+        return qint64(full.toDouble());
+    return qint64(c.value(QStringLiteral("databaseId")).toDouble());
+}
+} // namespace
+
+QHash<qint64, ThreadState> parseThreadStates(const QByteArray &json, QString *nextCursor, QHash<qint64, Likes> *likes)
 {
     QHash<qint64, ThreadState> out;
     const QJsonObject threads = QJsonDocument::fromJson(json)
@@ -119,7 +134,22 @@ QHash<qint64, ThreadState> parseThreadStates(const QByteArray &json, QString *ne
     for (const QJsonValue &v : threads.value(QStringLiteral("nodes")).toArray()) {
         const QJsonObject t = v.toObject();
         const QJsonArray first = t.value(QStringLiteral("comments")).toObject().value(QStringLiteral("nodes")).toArray();
-        const qint64 id = first.isEmpty() ? 0 : qint64(first.first().toObject().value(QStringLiteral("databaseId")).toDouble());
+        const qint64 id = first.isEmpty() ? 0 : commentDatabaseId(first.first().toObject());
+        if (likes) {
+            for (const QJsonValue &cv : first) {
+                const QJsonObject c = cv.toObject();
+                Likes l;
+                for (const QJsonValue &g : c.value(QStringLiteral("reactionGroups")).toArray()) {
+                    const QJsonObject group = g.toObject();
+                    if (group.value(QStringLiteral("content")).toString() != QLatin1String("THUMBS_UP"))
+                        continue;
+                    l.count = group.value(QStringLiteral("reactors")).toObject().value(QStringLiteral("totalCount")).toInt();
+                    l.mine = group.value(QStringLiteral("viewerHasReacted")).toBool();
+                }
+                if (const qint64 cid = commentDatabaseId(c); cid > 0)
+                    likes->insert(cid, l);
+            }
+        }
         if (id > 0)
             out.insert(id, {t.value(QStringLiteral("id")).toString(), t.value(QStringLiteral("isResolved")).toBool()});
     }
@@ -342,12 +372,13 @@ namespace {
 
 // Whether each thread is resolved: only GitHub's GraphQL API says. Empty when it fails
 // (the comments still show, without their state).
-QHash<qint64, ThreadState> fetchThreadStates(const PrId &pr)
+QHash<qint64, ThreadState> fetchThreadStates(const PrId &pr, QHash<qint64, Likes> *likes)
 {
     static const QString query = QStringLiteral(
         "query($owner:String!,$repo:String!,$number:Int!,$after:String){repository(owner:$owner,name:$repo){"
-        "pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}"
-        "nodes{id isResolved comments(first:1){nodes{databaseId}}}}}}}");
+        "pullRequest(number:$number){reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}"
+        "nodes{id isResolved comments(first:100){nodes{fullDatabaseId "
+        "reactionGroups{content viewerHasReacted reactors{totalCount}}}}}}}}}");
     QHash<qint64, ThreadState> all;
     QString cursor;
     for (int page = 0; page < 50; ++page) {
@@ -362,7 +393,7 @@ QHash<qint64, ThreadState> fetchThreadStates(const PrId &pr)
             qCWarning(lcGitHub).noquote() << "could not read which review threads are resolved:" << error;
             return {};
         }
-        all.insert(parseThreadStates(out, &cursor));
+        all.insert(parseThreadStates(out, &cursor, likes));
         if (cursor.isEmpty())
             break;
     }
@@ -378,8 +409,13 @@ std::optional<QVector<Comment>> fetch(const PrId &pr, QString *error)
             {}, &out, error))
         return std::nullopt;
     QVector<Comment> comments = parseComments(out);
-    const QHash<qint64, ThreadState> states = fetchThreadStates(pr);
+    QHash<qint64, Likes> likes;
+    const QHash<qint64, ThreadState> states = fetchThreadStates(pr, &likes);
     for (Comment &c : comments) {
+        if (const auto it = likes.constFind(c.id); it != likes.constEnd()) {
+            c.likes = it->count;
+            c.likedByMe = it->mine;
+        }
         if (const auto it = states.constFind(c.id); it != states.constEnd() && c.inReplyTo == 0) {
             c.threadNode = it->node;
             c.status = it->resolved ? ThreadStatus::Resolved : ThreadStatus::Active;
@@ -432,6 +468,29 @@ std::optional<Comment> reply(const PrId &pr, qint64 threadId, const QString &bod
             payload, &out, error))
         return std::nullopt;
     return fromJson(QJsonDocument::fromJson(out).object());
+}
+
+bool setLiked(const PrId &pr, const QString &nodeId, bool liked, QString *error)
+{
+    if (nodeId.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("GitHub did not say which comment this is; reload the comments and try again.");
+        return false;
+    }
+    const QString mutation = liked ? QStringLiteral("mutation($id:ID!){addReaction(input:{subjectId:$id,content:THUMBS_UP}){reaction{content}}}")
+                                   : QStringLiteral("mutation($id:ID!){removeReaction(input:{subjectId:$id,content:THUMBS_UP}){reaction{content}}}");
+    QByteArray out;
+    if (!gh(pr, {QStringLiteral("api"), QStringLiteral("graphql"), QStringLiteral("-f"), QStringLiteral("query=") + mutation,
+             QStringLiteral("-f"), QStringLiteral("id=") + nodeId},
+            {}, &out, error))
+        return false;
+    const QJsonArray errors = QJsonDocument::fromJson(out).object().value(QStringLiteral("errors")).toArray();
+    if (!errors.isEmpty()) {
+        if (error)
+            *error = errors.first().toObject().value(QStringLiteral("message")).toString();
+        return false;
+    }
+    return true;
 }
 
 bool submitReview(const PrId &pr, Verdict verdict, const QString &body, QString *error)

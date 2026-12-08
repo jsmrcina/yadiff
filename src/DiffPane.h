@@ -202,6 +202,8 @@ signals:
     void commentSubmitted(const QString &path, const QString &side, int line, int startLine, const QString &body);
     void replySubmitted(qint64 threadId, const QString &body);
     void threadStatusRequested(qint64 threadId, GitHubReview::ThreadStatus status);
+    // The upvote button on a comment: give an upvote (`like`) or take yours back.
+    void likeRequested(qint64 commentId, bool like);
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -240,6 +242,7 @@ private:
     const GitHubReview::Thread &threadAt(int index) const { return index < 0 ? m_draftThread : m_file.threads[index]; }
     void rebuildKeepingScroll();
     bool replaceDraft();
+    void toggleLike(qint64 commentId);
     void submitDraft(qint64 threadId, const QString &text);
     void cancelDraft();
     void relayout();

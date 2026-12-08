@@ -130,7 +130,8 @@ QString shortRef(const QString &ref)
     return ref.startsWith(QLatin1String("refs/heads/")) ? ref.mid(11) : ref;
 }
 
-GitHubReview::Comment commentFrom(const QJsonObject &c, qint64 threadId, const QJsonObject &context, const QUrl &webUrl)
+GitHubReview::Comment commentFrom(const QJsonObject &c, qint64 threadId, const QJsonObject &context, const QUrl &webUrl,
+                                  const QString &myId = {})
 {
     GitHubReview::Comment out;
     const qint64 commentId = qint64(c.value(QStringLiteral("id")).toDouble());
@@ -140,6 +141,13 @@ GitHubReview::Comment commentFrom(const QJsonObject &c, qint64 threadId, const Q
     out.author = c.value(QStringLiteral("author")).toObject().value(QStringLiteral("displayName")).toString();
     out.body = c.value(QStringLiteral("content")).toString();
     out.createdAt = c.value(QStringLiteral("publishedDate")).toString();
+    for (const QJsonValue &v : c.value(QStringLiteral("usersLiked")).toArray()) {
+        const QJsonObject who = v.toObject();
+        ++out.likes;
+        out.likedBy << who.value(QStringLiteral("displayName")).toString();
+        if (!myId.isEmpty() && who.value(QStringLiteral("id")).toString().compare(myId, Qt::CaseInsensitive) == 0)
+            out.likedByMe = true;
+    }
     QUrl link = webUrl;
     link.setQuery(QStringLiteral("discussionId=%1").arg(threadId));
     out.url = link.toString();
@@ -744,7 +752,7 @@ std::optional<Resolved> resolve(const Ref &ref, const AdoAuth::Credential &cred,
     return r;
 }
 
-QVector<GitHubReview::Comment> parseThreads(const QByteArray &json, const QUrl &webUrl)
+QVector<GitHubReview::Comment> parseThreads(const QByteArray &json, const QUrl &webUrl, const QString &myId)
 {
     QVector<GitHubReview::Comment> out;
     for (const QJsonValue &tv : QJsonDocument::fromJson(json).object().value(QStringLiteral("value")).toArray()) {
@@ -760,7 +768,7 @@ QVector<GitHubReview::Comment> parseThreads(const QByteArray &json, const QUrl &
             const QJsonObject c = cv.toObject();
             if (c.value(QStringLiteral("isDeleted")).toBool() || c.value(QStringLiteral("commentType")).toString() == QLatin1String("system"))
                 continue;
-            out.push_back(commentFrom(c, threadId, context, webUrl));
+            out.push_back(commentFrom(c, threadId, context, webUrl, myId));
             out.back().status = status;
         }
     }
@@ -831,12 +839,27 @@ bool setThreadStatus(const Ref &ref, const AdoAuth::Credential &cred, qint64 thr
     return call("PATCH", apiUrl(ref, QStringLiteral("/threads/%1").arg(threadId)), cred, payload, error).error.isEmpty();
 }
 
+namespace {
+std::optional<QString> myId(const Ref &ref, const AdoAuth::Credential &cred, QString *error);
+}
+
 std::optional<QVector<GitHubReview::Comment>> fetchComments(const Ref &ref, const AdoAuth::Credential &cred, QString *error)
 {
     const Http::Response r = call("GET", apiUrl(ref, QStringLiteral("/threads")), cred, {}, error);
     if (!r.error.isEmpty())
         return std::nullopt;
-    return parseThreads(r.body, ref.webUrl);
+    QString ignored; // without it, likes still show; only which are yours doesn't
+    return parseThreads(r.body, ref.webUrl, myId(ref, cred, &ignored).value_or(QString()));
+}
+
+bool setLiked(const Ref &ref, const AdoAuth::Credential &cred, qint64 commentId, bool liked, QString *error)
+{
+    const qint64 thread = threadOf(commentId);
+    const qint64 comment = commentId < 0 ? (-commentId) % kReplyBase : 1;
+    qCInfo(lcAdo).noquote() << "PR" << ref.id << ": thread" << thread << "comment" << comment << (liked ? "liked" : "unliked");
+    return call(liked ? "POST" : "DELETE", apiUrl(ref, QStringLiteral("/threads/%1/comments/%2/likes").arg(thread).arg(comment)), cred,
+                {}, error)
+        .error.isEmpty();
 }
 
 std::optional<GitHubReview::Comment> post(const Ref &ref, const AdoAuth::Credential &cred, const QString &path,

@@ -960,6 +960,10 @@ private slots:
         reply.author = QStringLiteral("bob");
         reply.body = QStringLiteral("Style guide");
         reply.createdAt = QStringLiteral("2026-10-12T15:30:00Z");
+        root.likes = 2;
+        root.likedBy = {QStringLiteral("bob"), QStringLiteral("carol")};
+        reply.likes = 1;
+        reply.likedByMe = true;
         FileView v;
         v.diff = diff;
         v.title = v.fileName = QStringLiteral("f.txt");
@@ -989,6 +993,7 @@ private slots:
         QVERIFY(summary.text.contains(GitHubReview::displayTime(root.createdAt)));
         QVERIFY(summary.text.contains(QStringLiteral(":"))); // a time, not just a date
         QVERIFY(summary.text.contains(QStringLiteral("1 reply")));
+        QVERIFY(summary.text.contains(QStringLiteral("\U0001F44D 3"))); // upvotes, all comments together
         QVERIFY(summary.text.contains(QStringLiteral("PR Assistant"))); // markup stripped
         QVERIFY(!summary.text.contains(QStringLiteral("<span")));
         QVERIFY(!summary.text.contains(QChar(0x2028)));
@@ -1005,6 +1010,18 @@ private slots:
         QVERIFY(html.contains(QStringLiteral("bob")));
         QVERIFY(html.contains(GitHubReview::displayTime(reply.createdAt)));
         QVERIFY(!html.contains(QStringLiteral("hidden-agent-marker")));
+        // Upvotes: each comment has its button and count; clicking gives one or takes yours back.
+        QVERIFY(html.contains(QStringLiteral("yadiff:like/1")) && html.contains(QStringLiteral("yadiff:like/2")));
+        QVERIFY(html.contains(QStringLiteral("Upvoted by bob, carol")));
+        QVector<std::pair<qint64, bool>> likes;
+        connect(&pane, &DiffPane::likeRequested, [&](qint64 id, bool like) { likes.push_back({id, like}); });
+        emit browser->anchorClicked(QUrl(QStringLiteral("yadiff:like/1")));
+        emit browser->anchorClicked(QUrl(QStringLiteral("yadiff:like/2")));
+        QTRY_COMPARE(likes, (QVector<std::pair<qint64, bool>>{{1, true}, {2, false}}));
+        for (QTextBlock b = browser->document()->begin(); b.isValid(); b = b.next())
+            for (auto it = b.begin(); !it.atEnd(); ++it)
+                if (it.fragment().charFormat().isAnchor())
+                    QVERIFY(!it.fragment().charFormat().fontUnderline()); // links are buttons and names here
         QVERIFY(!browser->toPlainText().contains(QStringLiteral("**")));
         bool bold = false;
         for (QTextBlock b = browser->document()->begin(); b.isValid(); b = b.next())
@@ -1025,6 +1042,10 @@ private slots:
         emit browser->anchorClicked(QUrl(QStringLiteral("yadiff:collapse")));
         QVERIFY(!pane.isThreadExpanded(1));
         QVERIFY(!right->findChild<QTextBrowser *>());
+        if (const QString out = qEnvironmentVariable("YADIFF_TEST_GRAB"); !out.isEmpty()) {
+            QApplication::processEvents();
+            pane.grab().save(out + QStringLiteral("/comments-collapsed.png"));
+        }
         pane.setCommentsExpanded(true);
         QVERIFY(right->findChild<QTextBrowser *>());
 
@@ -1036,6 +1057,10 @@ private slots:
         const Row &resolved = right->rows()[2];
         QVERIFY(resolved.comment && resolved.commentDone);
         QVERIFY2(resolved.text.startsWith(QStringLiteral("\u2713 Resolved · ")), qPrintable(resolved.text));
+        if (const QString out = qEnvironmentVariable("YADIFF_TEST_GRAB"); !out.isEmpty()) {
+            QApplication::processEvents();
+            pane.grab().save(out + QStringLiteral("/comments-resolved.png"));
+        }
         pane.setCommentsExpanded(true);
         QVERIFY(right->findChild<QTextBrowser *>()->toPlainText().contains(QStringLiteral("Resolved")));
         QVERIFY(right->findChild<QTextBrowser *>()->toPlainText().contains(QStringLiteral("Reply"))); // no states here: no Resolve
@@ -1077,6 +1102,50 @@ private slots:
             QApplication::processEvents();
             pane.grab().save(dir + QStringLiteral("/moved.png"));
         }
+    }
+
+    void threadCardsFollowTheirLinesWhileEditing()
+    {
+        GitHubReview::Comment root;
+        root.id = 1;
+        root.path = QStringLiteral("f.txt");
+        root.side = QStringLiteral("RIGHT");
+        root.line = 2;
+        root.author = QStringLiteral("alice");
+        root.body = QStringLiteral("Why?");
+        FileView v;
+        v.diff = DiffModel::parseUnified(QStringLiteral("@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"));
+        v.title = v.fileName = QStringLiteral("f.txt");
+        v.paths = {QStringLiteral("f.txt"), QStringLiteral("f.txt")};
+        v.newOnDisk = true;
+        v.threads = GitHubReview::threads({root});
+        v.reviewEnabled = true;
+        DiffPane pane;
+        pane.resize(1000, 400);
+        pane.setMode(DiffPane::Mode::SideBySide);
+        pane.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&pane));
+        pane.setFile(v);
+        pane.setEditing(true);
+        CodeView *right = nullptr;
+        for (CodeView *cv : pane.findChildren<CodeView *>())
+            if (cv->isEditing())
+                right = cv;
+        QVERIFY(right);
+        // The collapsed thread is a card (its line is a label in it) over the comment row.
+        QWidget *card = nullptr;
+        for (QLabel *l : right->findChildren<QLabel *>())
+            if (l->text().contains(QStringLiteral("alice")))
+                card = l->parentWidget()->parentWidget();
+        QVERIFY(card);
+        QApplication::processEvents();
+        const int before = card->y();
+        QTextCursor c(right->document());
+        c.insertText(QStringLiteral("new first line\n"));
+        QApplication::processEvents();
+        QVERIFY(right->findChildren<QLabel *>().contains(card->findChild<QLabel *>()));
+        QTRY_VERIFY2(card->y() >= before + right->fontMetrics().lineSpacing() - 1,
+                     qPrintable(QStringLiteral("%1 -> %2").arg(before).arg(card->y())));
     }
 
     void commentsGoOnAnyLineWhereTheHostTakesThem()

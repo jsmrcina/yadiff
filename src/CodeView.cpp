@@ -1,5 +1,6 @@
 #include "CodeView.h"
 
+#include "ReviewStyle.h"
 #include "Settings.h"
 #include "Syntax.h"
 
@@ -18,6 +19,7 @@
 #include <QHelpEvent>
 #include <QKeyEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QToolTip>
@@ -152,7 +154,7 @@ QColor CodeView::rowColor(const Row &r) const
     if (r.fold)
         return m_pal.fold;
     if (r.comment)
-        return m_pal.comment;
+        return {}; // the thread's card is drawn over it
     // Moved lines keep the colour of the side they're on (taken away, or put in); the
     // move colour marks them with a frame, a label and an edge (see paintEvent).
     if (r.unimportant && !r.moved)
@@ -256,7 +258,7 @@ void CodeView::setRows(const QVector<Row> &rows, const ViewPalette &palette, con
     m_wordSelections.clear();
     setExtraSelections({});
     for (int i = 0; i < m_rows.size(); ++i)
-        if (m_rows[i].comment && m_rows[i].commentExpanded)
+        if (m_rows[i].comment)
             m_commentWidgets.insert(i, makeCommentWidget(i));
     verticalScrollBar()->setValue(0);
     horizontalScrollBar()->setValue(0);
@@ -434,6 +436,25 @@ void CodeView::rebuildRowsAfterEdit()
         rows << r;
     }
     m_rows = rows;
+    // Thread cards follow their rows as lines are added or removed above them.
+    if (!m_commentWidgets.isEmpty()) {
+        QVector<int> commentRows;
+        int i = 0;
+        for (QTextBlock b = document()->firstBlock(); b.isValid(); b = b.next(), ++i)
+            if (rowState(b) == kCommentState)
+                commentRows << i;
+        QList<int> keys = m_commentWidgets.keys();
+        std::sort(keys.begin(), keys.end());
+        if (keys.size() == commentRows.size()) {
+            QHash<int, CommentWidget *> moved;
+            for (int k = 0; k < keys.size(); ++k)
+                moved.insert(commentRows[k], m_commentWidgets.value(keys[k]));
+            m_commentWidgets = moved;
+        } else {
+            clearCommentWidgets(); // one was deleted with the text around it
+        }
+        layoutCommentWidgets();
+    }
     m_rebuildingAfterEdit = false;
     m_gutter->update();
 }
@@ -775,36 +796,83 @@ private:
 };
 } // namespace
 
-// An expanded review thread over its row: the thread as rich text and, while it is being
-// replied to (or for a new thread, alone), an editor with the post and cancel buttons.
+// A review thread over its row, drawn as a card with its status's colour down the left
+// edge. Collapsed: one line (avatar, author, status, counts, the gist); click it to open.
+// Expanded: the thread as rich text and, while it is being replied to (or for a new
+// thread, alone), an editor with the post and cancel buttons.
 class CommentWidget : public QWidget
 {
 public:
-    CommentWidget(QWidget *parent, const QColor &background) : QWidget(parent), m_background(background) {}
+    CommentWidget(QWidget *parent, const ViewPalette &pal, const QColor &accent, bool collapsed)
+        : QWidget(parent), m_pal(pal), m_accent(accent), m_collapsed(collapsed)
+    {
+        if (collapsed)
+            setCursor(Qt::PointingHandCursor);
+    }
     QTextBrowser *browser = nullptr;
     QPlainTextEdit *editor = nullptr;
     QWidget *buttons = nullptr;
+    QWidget *summary = nullptr;
+    std::function<void()> clicked;
 
-    static constexpr int kSpacing = 4;
+    static constexpr int kSpacing = 6;
+    static constexpr int kGap = 4;     // between the card and the code above and below it
+    static constexpr int kAccent = 4;  // the status edge
+    static constexpr int kPadH = 12;
+    int padV() const { return m_collapsed ? 4 : 8; }
+    QMargins contentMargins() const
+    {
+        return QMargins(kAccent + kPadH, kGap + padV(), kPadH, kGap + padV());
+    }
     int heightFor(int width) const
     {
+        const QMargins m = contentMargins();
+        const int inner = std::max(100, width - m.left() - m.right());
         // The thread is as tall as its text; what the row has over goes below everything.
         int h = 0;
+        if (summary)
+            h += summary->sizeHint().height();
         if (browser) {
-            browser->document()->setTextWidth(width);
-            browser->setFixedHeight(int(std::ceil(browser->document()->size().height())) + 4);
+            browser->document()->setTextWidth(inner);
+            browser->setFixedHeight(int(std::ceil(browser->document()->size().height())) + 2);
             h += browser->height();
         }
         if (editor)
-            h += (browser ? kSpacing : 2) + editor->height() + kSpacing + buttons->sizeHint().height() + kSpacing;
-        return h;
+            h += (browser ? kSpacing : 0) + editor->height() + kSpacing + buttons->sizeHint().height();
+        return h + m.top() + m.bottom();
     }
 
 protected:
-    void paintEvent(QPaintEvent *) override { QPainter(this).fillRect(rect(), m_background); }
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF card = QRectF(rect()).adjusted(0.5, kGap + 0.5, -0.5, -kGap - 0.5);
+        QPainterPath path;
+        path.addRoundedRect(card, 6, 6);
+        p.fillPath(path, m_pal.card);
+        // The status edge, clipped to the card's rounded corners.
+        p.save();
+        p.setClipPath(path);
+        p.fillRect(QRectF(card.left(), card.top(), kAccent, card.height()), m_accent);
+        p.restore();
+        p.setPen(QPen(m_pal.cardBorder, 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(path);
+    }
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::LeftButton && clicked) {
+            clicked();
+            return;
+        }
+        QWidget::mousePressEvent(e);
+    }
 
 private:
-    QColor m_background;
+    ViewPalette m_pal;
+    QColor m_accent;
+    bool m_collapsed;
 };
 
 void CodeView::clearCommentWidgets()
@@ -817,24 +885,59 @@ CommentWidget *CodeView::makeCommentWidget(int row)
 {
     const Row &r = m_rows[row];
     const qint64 thread = r.threadId;
-    auto *w = new CommentWidget(viewport(), m_pal.comment);
+    const bool collapsed = !r.commentExpanded;
+    QColor accent = ReviewStyle::statusColor(r.commentStatus, m_pal.dark);
+    if (r.compose && r.commentHtml.isEmpty())
+        accent = m_pal.current; // a new comment being written
+    auto *w = new CommentWidget(viewport(), m_pal, accent, collapsed);
+    w->setFont(QApplication::font()); // prose and buttons; the editor below keeps the code font
     w->installEventFilter(new WheelForwarder(w, viewport()));
+    w->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(w, &QWidget::customContextMenuRequested, this,
+            [this, w, row](const QPoint &pos) { emit contextMenuRequested(row, w->mapToGlobal(pos)); });
     auto *layout = new QVBoxLayout(w);
-    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setContentsMargins(w->contentMargins());
     layout->setSpacing(CommentWidget::kSpacing);
 
+    if (collapsed) {
+        auto *line = new QWidget(w);
+        w->summary = line;
+        auto *hl = new QHBoxLayout(line);
+        hl->setContentsMargins(0, 0, 0, 0);
+        hl->setSpacing(8);
+        auto *face = new QLabel(line);
+        const int size = std::max(16, QFontMetrics(QApplication::font()).height() + 2);
+        QImage img = ReviewStyle::avatar(r.commentAuthor, size * 2);
+        img.setDevicePixelRatio(2.0);
+        face->setPixmap(QPixmap::fromImage(img));
+        face->setFixedSize(size, size);
+        hl->addWidget(face);
+        auto *text = new QLabel(line);
+        text->setTextFormat(Qt::RichText);
+        text->setText(r.commentSummaryHtml);
+        text->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); // clipped, never wider than the card
+        text->setMinimumHeight(size);
+        hl->addWidget(text, 1);
+        layout->addWidget(line);
+        w->setToolTip(r.tooltip);
+        w->clicked = [this, thread] { emit commentToggled(thread); };
+        w->show();
+        return w;
+    }
+
     if (!r.commentHtml.isEmpty()) {
-        auto *b = new QTextBrowser(w);
+        auto *b = new ReviewBrowser(w);
         w->browser = b;
         b->setFrameShape(QFrame::NoFrame);
         b->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         b->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         b->setOpenLinks(false);
         b->setContextMenuPolicy(Qt::CustomContextMenu);
-        QPalette bp = b->palette();
-        bp.setColor(QPalette::Base, m_pal.comment);
-        b->setPalette(bp);
+        b->document()->setDocumentMargin(0);
+        b->viewport()->setAutoFillBackground(false);
+        b->setStyleSheet(QStringLiteral("QTextBrowser { background: transparent; }"));
         b->setHtml(r.commentHtml);
+        ReviewStyle::plainLinks(b->document());
         connect(b, &QTextBrowser::anchorClicked, this, [this, thread](const QUrl &url) {
             if (url.scheme() != QLatin1String("yadiff"))
                 QDesktopServices::openUrl(url);
@@ -851,12 +954,11 @@ CommentWidget *CodeView::makeCommentWidget(int row)
     }
 
     if (r.compose) {
-        if (!w->browser)
-            layout->addSpacing(2);
         auto *e = new QPlainTextEdit(w);
         w->editor = e;
+        e->setFont(font());
         e->setTabChangesFocus(true);
-        e->setPlaceholderText(tr("Markdown. Ctrl+Enter posts, Esc cancels."));
+        e->setPlaceholderText(tr("Write a comment in Markdown. Ctrl+Enter posts, Esc cancels."));
         e->setPlainText(r.composeText);
         QTextCursor c = e->textCursor();
         c.setPosition(std::clamp(r.composeCursor, 0, int(r.composeText.size())));
@@ -868,8 +970,8 @@ CommentWidget *CodeView::makeCommentWidget(int row)
         auto *bar = new QWidget(w);
         w->buttons = bar;
         auto *bl = new QHBoxLayout(bar);
-        bl->setContentsMargins(0, 0, 4, 0);
-        auto *label = new QLabel(r.composeBusy ? tr("Posting\u2026") : r.composeLabel, bar);
+        bl->setContentsMargins(0, 0, 0, 0);
+        auto *label = new QLabel(r.composeBusy ? tr("Posting…") : r.composeLabel, bar);
         label->setForegroundRole(QPalette::PlaceholderText);
         bl->addWidget(label, 1);
         auto *cancel = new QPushButton(tr("Cancel"), bar);

@@ -223,6 +223,7 @@ private:
     void postReply(qint64 threadId, const QString &body, bool inlineDraft);
     void replyToThread(qint64 threadId); // asks for the text (pull-request-level threads)
     void setThreadStatus(qint64 threadId, GitHubReview::ThreadStatus status);
+    void setLiked(qint64 commentId, bool liked);
     // The file list's comment counts, and the shown file's threads, after a change.
     void refreshThreads();
     void submitReview(GitHubReview::Verdict verdict);

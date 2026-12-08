@@ -287,8 +287,14 @@ right-click menu.
   - Double-click a row to open it, or paste any PR's link at the bottom. The list loads in the
     background; it opens in this window when the window is empty, otherwise in a new one, from
     the repository this window shows (so a PR of your clone is fetched into it).
-- **GitHub review comments.** With `-ghpr`, review threads show under the lines they belong to.
-  Right-click a line, or a selection for several lines, to add a comment. Right-click a thread, or
+- **GitHub review comments.** With `-ghpr`, review threads show under the lines they belong to,
+  each as a card. A collapsed card is one line: the author, when, its state when it isn't simply
+  open, replies, upvotes and the start of the first comment. Click it to open the thread. The card's
+  left edge shows the state: blue open, amber pending, green resolved, grey closed. An open thread
+  lists its comments with their authors' avatars, and each comment has an upvote button (👍 and
+  the count) that gives your upvote or takes it back. That's a 👍 reaction on GitHub and a like on
+  Azure DevOps, which also says who upvoted. Right-click a line, or a selection for several lines,
+  to add a comment. Right-click a thread, or
   use the Reply link under an open one, to reply. Either way you type in an editor right there in
   the diff: Ctrl+Enter posts, Esc cancels. The text survives switching files, and stays if the
   host refuses it. The Review menu comments on the PR or votes on it (see Voting below). Everything goes

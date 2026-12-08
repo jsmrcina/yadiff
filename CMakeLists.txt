@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(yadiff VERSION 1.2.5 LANGUAGES CXX)
+project(yadiff VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +52,7 @@ endif()
 add_library(yadiffui STATIC
     src/AdoLoginDialog.cpp src/AdoLoginDialog.h
     src/CodeView.cpp src/CodeView.h
+    src/ReviewStyle.cpp src/ReviewStyle.h
     src/DiffPane.cpp src/DiffPane.h
     src/FileList.cpp src/FileList.h
     src/HistoryDialog.cpp src/HistoryDialog.h

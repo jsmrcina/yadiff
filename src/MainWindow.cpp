@@ -316,6 +316,7 @@ MainWindow::MainWindow(GitRepo repo, Comparison cmp, QWidget *parent)
     connect(m_pane, &DiffPane::commentSubmitted, this, &MainWindow::postComment);
     connect(m_pane, &DiffPane::replySubmitted, this, [this](qint64 threadId, const QString &body) { postReply(threadId, body, true); });
     connect(m_pane, &DiffPane::threadStatusRequested, this, &MainWindow::setThreadStatus);
+    connect(m_pane, &DiffPane::likeRequested, this, &MainWindow::setLiked);
     connect(m_search, &SearchBar::stopRequested, this, [this] {
         if (m_searchCancel)
             *m_searchCancel = true;
@@ -3030,6 +3031,42 @@ void MainWindow::setThreadStatus(qint64 threadId, GitHubReview::ThreadStatus sta
             }
             statusBar()->showMessage(tr("Thread set to %1").arg(name), 3000);
             refreshThreads();
+        });
+}
+
+void MainWindow::setLiked(qint64 commentId, bool liked)
+{
+    auto apply = [this, commentId](bool on) {
+        for (GitHubReview::Comment &c : m_comments) {
+            if (c.id != commentId || c.likedByMe == on)
+                continue;
+            c.likedByMe = on;
+            c.likes = std::max(0, c.likes + (on ? 1 : -1));
+            return true;
+        }
+        return false;
+    };
+    std::optional<GitHubReview::Comment> comment;
+    for (const GitHubReview::Comment &c : std::as_const(m_comments))
+        if (c.id == commentId)
+            comment = c;
+    if (!comment || !apply(liked))
+        return;
+    // Shown straight away; put back if the host refuses.
+    ++m_commentsGen;
+    refreshThreads();
+    runJob<QString>(
+        [cmp = m_cmp, c = *comment, liked] {
+            QString error;
+            return PrReview::setLiked(cmp, c, liked, &error) ? QString() : (error.isEmpty() ? QStringLiteral("?") : error);
+        },
+        [this, apply, liked](QString error) {
+            if (error.isEmpty())
+                return;
+            ++m_commentsGen;
+            if (apply(!liked))
+                refreshThreads();
+            QMessageBox::warning(this, tr("Upvote"), tr("%1 refused the upvote:\n%2").arg(PrReview::hostName(m_cmp), error));
         });
 }
 

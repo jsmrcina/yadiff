@@ -123,6 +123,14 @@ bool setThreadStatus(const Comparison &cmp, const GitHubReview::Comment &root, T
     return cred && AdoPr::setThreadStatus(ado(cmp), *cred, AdoPr::threadOf(root.id), status, error);
 }
 
+bool setLiked(const Comparison &cmp, const GitHubReview::Comment &comment, bool liked, QString *error)
+{
+    if (!isAdo(cmp))
+        return GitHubReview::setLiked(gh(cmp), comment.nodeId, liked, error);
+    const auto cred = adoCredential(cmp, error);
+    return cred && AdoPr::setLiked(ado(cmp), *cred, comment.id, liked, error);
+}
+
 QVector<Vote> votes(const Comparison &cmp)
 {
     if (!isAdo(cmp))

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0 (2026-12-08)
+
+- **Upvote review comments.** Every comment in a thread has an upvote button with its count,
+  coloured once you've upvoted. Click it to upvote, or again to take it back. On GitHub it's a 👍
+  reaction, on Azure DevOps a like. Azure DevOps also says who upvoted (hover the button). A
+  collapsed thread shows the upvotes of all its comments.
+- **Review threads are drawn as cards.** Each thread is a rounded card set apart from the code,
+  with an edge in its state's colour: blue open, amber pending, green resolved, grey closed. A
+  collapsed thread is one line with the author's avatar, when, the state, replies, upvotes and the
+  gist. An open thread has a header (state, lines, how many comments), each comment with an avatar
+  and a rule between them, and Reply and Resolve buttons. Avatars are initials in a colour that
+  stays the same for each person.
+- While editing a file, thread cards now follow their lines when you add or remove lines above them.
+
 ## 1.2.5 (2026-11-11)
 
 - **Fix: updating on Windows could fail with "Could not replace …\imageformats\qgif.dll".** An

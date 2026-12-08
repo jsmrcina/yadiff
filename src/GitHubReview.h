@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <optional>
@@ -36,6 +37,12 @@ struct Comment {
     // (needed to resolve it).
     ThreadStatus status = ThreadStatus::None;
     QString threadNode;
+    // Upvotes: Azure DevOps "likes", GitHub 👍 reactions. likedBy names them when the host
+    // says (Azure DevOps does). nodeId is GitHub's GraphQL id for the comment (to react).
+    int likes = 0;
+    bool likedByMe = false;
+    QStringList likedBy;
+    QString nodeId;
     bool outdated() const { return line <= 0; }
     bool operator==(const Comment &) const = default;
 };
@@ -75,7 +82,13 @@ struct ThreadState {
     QString node;
     bool resolved = false;
 };
-QHash<qint64, ThreadState> parseThreadStates(const QByteArray &json, QString *nextCursor = nullptr);
+// Each comment's 👍 count and whether the signed-in user gave one, by comment id.
+struct Likes {
+    int count = 0;
+    bool mine = false;
+};
+QHash<qint64, ThreadState> parseThreadStates(const QByteArray &json, QString *nextCursor = nullptr,
+                                             QHash<qint64, Likes> *likes = nullptr);
 
 // Request bodies (exposed for tests).
 QByteArray commentPayload(const QString &commitId, const QString &path, const QString &side, int line, int startLine,
@@ -88,6 +101,8 @@ std::optional<Comment> post(const PrId &pr, const QString &commitId, const QStri
 std::optional<Comment> reply(const PrId &pr, qint64 threadId, const QString &body, QString *error);
 // Resolves or unresolves a thread (`threadNode` from the fetched comments).
 bool setResolved(const PrId &pr, const QString &threadNode, bool resolved, QString *error);
+// Gives or takes back the signed-in user's 👍 on a comment (`nodeId` from the fetched comments).
+bool setLiked(const PrId &pr, const QString &nodeId, bool liked, QString *error);
 bool submitReview(const PrId &pr, Verdict verdict, const QString &body, QString *error);
 // The login gh runs as for `pr` (pr.account, or gh's active account).
 std::optional<QString> myLogin(const PrId &pr, QString *error);

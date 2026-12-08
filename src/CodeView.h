@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DiffModel.h"
+#include "GitHubReview.h"
 #include "GitRepo.h"
 
 #include <QBrush>
@@ -20,6 +21,12 @@ struct Row {
     bool commentExpanded = false; // shown in full (rich text over the row) instead of one summary line
     QString commentHtml;          // expanded comment rows: the rendered thread
     bool commentDone = false;     // the thread is resolved (or closed): its summary is greyed
+    // Every thread is drawn as a card over its row: one line while collapsed (the author's
+    // avatar and commentSummaryHtml), the whole thread (commentHtml) when expanded. The
+    // card's edge takes the status's colour.
+    GitHubReview::ThreadStatus commentStatus = GitHubReview::ThreadStatus::None;
+    QString commentAuthor;
+    QString commentSummaryHtml;
     // Expanded comment rows being written to: an editor under the thread (a reply), or
     // alone (a new thread). The text survives rebuilds through the row.
     bool compose = false;
@@ -54,6 +61,10 @@ struct ViewPalette {
     QColor gutterBg, gutterText, current;
     QColor match, currentMatch;
     QColor comment;
+    // Review thread cards: their background and frame, and whether the theme is dark (for
+    // the status colours).
+    QColor card, cardBorder;
+    bool dark = false;
 };
 
 // A search hit to highlight: row in this view, character range in that row.

@@ -3,6 +3,7 @@
 #include "ImageDiffView.h"
 #include "TableDiffView.h"
 #include "OverviewBar.h"
+#include "ReviewStyle.h"
 #include "Settings.h"
 #include "Syntax.h"
 
@@ -22,6 +23,7 @@
 #include <QStackedWidget>
 #include <QTextBlock>
 #include <QTextDocumentFragment>
+#include <QTextTable>
 #include <QRegularExpression>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -263,6 +265,10 @@ ViewPalette diffPalette(const QWidget *w)
     p.gutterText = pal.color(QPalette::PlaceholderText);
     p.current = pal.color(QPalette::Highlight);
     p.comment = dark ? QColor(0x3a, 0x36, 0x1c) : QColor(0xff, 0xf8, 0xc5);
+    const QColor text = pal.color(QPalette::Text);
+    p.card = ReviewStyle::mix(base, text, dark ? 0.07 : 0.03);
+    p.cardBorder = ReviewStyle::mix(base, text, dark ? 0.22 : 0.17);
+    p.dark = dark;
     p.match = QColor(0xff, 0xe0, 0x66);
     p.currentMatch = QColor(0xff, 0x96, 0x32);
     return p;
@@ -487,6 +493,8 @@ Row DiffPane::makeCommentRow(const GitHubReview::Thread &t) const
     Row r;
     r.comment = true;
     r.threadId = first.id;
+    r.commentStatus = first.status;
+    r.commentAuthor = first.author;
     const bool drafting = m_draft && m_draft->threadId == first.id;
     if (drafting) {
         r.compose = true;
@@ -516,21 +524,47 @@ Row DiffPane::makeCommentRow(const GitHubReview::Thread &t) const
     // Collapsed: one line. Click it (or the arrow in the gutter) to read the thread.
     // Resolved threads are greyed, and say so first.
     r.commentDone = !GitHubReview::isOpen(first.status);
+    int likes = 0;
+    for (const GitHubReview::Comment &c : t)
+        likes += c.likes;
     QString summary = QStringLiteral("\U0001F4AC %1 · %2").arg(first.author, GitHubReview::displayTime(first.createdAt));
     if (r.commentDone || first.status == GitHubReview::ThreadStatus::Pending)
-        summary = QStringLiteral("%1%2 · ").arg(r.commentDone ? QStringLiteral("\u2713 ") : QString(),
+        summary = QStringLiteral("%1%2 · ").arg(r.commentDone ? QStringLiteral("✓ ") : QString(),
                                                  GitHubReview::statusName(first.status))
                 + summary;
     if (t.size() > 1)
         summary += t.size() == 2 ? tr(" · 1 reply") : tr(" · %1 replies").arg(t.size() - 1);
+    if (likes > 0)
+        summary += QStringLiteral(" · \U0001F44D %1").arg(likes);
     if (drafting)
-        summary += tr(" · \u270E your reply");
+        summary += tr(" · ✎ your reply");
     QString gist = firstLine(first.body);
     if (gist.size() > 110)
         gist = gist.left(108) + QStringLiteral("…");
     if (!gist.isEmpty())
         summary += QStringLiteral(" — ") + gist;
     r.text = summary;
+
+    // The card's line: who, when, the state when it isn't simply open, counts, the gist.
+    const QString muted = ReviewStyle::mix(palette().color(QPalette::Text), palette().color(QPalette::Base), 0.45).name();
+    const QString main = r.commentDone ? muted : palette().color(QPalette::Text).name();
+    QString html = QStringLiteral("<span style=\"color:%1\"><b>%2</b></span>").arg(main, first.author.toHtmlEscaped());
+    html += QStringLiteral(" <span style=\"color:%1\">%2</span>").arg(muted, GitHubReview::displayTime(first.createdAt));
+    if (first.status != GitHubReview::ThreadStatus::None && first.status != GitHubReview::ThreadStatus::Active)
+        html += QStringLiteral("&nbsp; ") + ReviewStyle::pill(GitHubReview::statusName(first.status),
+                                                            ReviewStyle::statusColor(first.status, Settings::isDarkTheme()));
+    QStringList counts;
+    if (t.size() > 1)
+        counts << (t.size() == 2 ? tr("1 reply") : tr("%1 replies").arg(t.size() - 1));
+    if (likes > 0)
+        counts << QStringLiteral("\U0001F44D %1").arg(likes);
+    if (drafting)
+        counts << tr("✎ your reply");
+    if (!counts.isEmpty())
+        html += QStringLiteral(" <span style=\"color:%1\">&nbsp;·&nbsp; %2</span>").arg(muted, counts.join(QStringLiteral(" &nbsp;·&nbsp; ")));
+    if (!gist.isEmpty())
+        html += QStringLiteral(" <span style=\"color:%1\">&nbsp;—&nbsp; %2</span>").arg(main, gist.toHtmlEscaped());
+    r.commentSummaryHtml = QStringLiteral("<span style=\"white-space:pre\">%1</span>").arg(html);
     r.tooltip = tr("Review comment by %1. Click to read it; right-click to reply.").arg(first.author);
     return r;
 }
@@ -538,67 +572,111 @@ Row DiffPane::makeCommentRow(const GitHubReview::Thread &t) const
 QString DiffPane::threadHtml(const GitHubReview::Thread &t) const
 {
     // Built as a document so each comment's Markdown (and the HTML inside it, as Azure
-    // DevOps bots write) is rendered properly, then handed to the overlay as HTML.
+    // DevOps bots write) is rendered properly, then handed to the card as HTML.
     QTextDocument doc;
+    doc.setDocumentMargin(0);
     QTextCursor c(&doc);
-    const QString muted = palette().color(QPalette::PlaceholderText).name();
+    const QPalette pal = palette();
+    const QColor base = pal.color(QPalette::Base), text = pal.color(QPalette::Text), link = pal.color(QPalette::Link);
+    const QString muted = ReviewStyle::mix(text, base, 0.45).name();
+    const QColor rule = makePalette().cardBorder;
+    const GitHubReview::Comment &root = t.first();
+    const bool reviewing = m_file.reviewEnabled;
+
+    // The header: collapse arrow, state, where, how many.
+    QString head = QStringLiteral("<a href=\"yadiff:collapse\" style=\"text-decoration:none\" title=\"%1\">▾</a>&nbsp;&nbsp;")
+                       .arg(tr("Collapse the thread"));
+    if (root.status != GitHubReview::ThreadStatus::None)
+        head += ReviewStyle::pill(GitHubReview::statusName(root.status), ReviewStyle::statusColor(root.status, Settings::isDarkTheme()))
+              + QStringLiteral("&nbsp;&nbsp;");
+    QStringList where;
+    where << (root.startLine > 0 && root.startLine < root.line ? tr("Lines %1–%2").arg(root.startLine).arg(root.line)
+                                                                 : tr("Line %1").arg(root.line));
+    where << (t.size() == 1 ? tr("1 comment") : tr("%1 comments").arg(t.size()));
+    head += QStringLiteral("<span style=\"color:%1\">%2</span>").arg(muted, where.join(QStringLiteral(" · ")));
+    c.insertHtml(head);
+
+    QTextTableFormat table;
+    table.setBorder(0);
+    table.setBorderCollapse(true);
+    table.setCellPadding(0);
+    table.setCellSpacing(0);
+    table.setWidth(QTextLength(QTextLength::PercentageLength, 100));
+    table.setColumnWidthConstraints({QTextLength(QTextLength::FixedLength, 40), QTextLength(QTextLength::VariableLength, 0)});
     for (int i = 0; i < t.size(); ++i) {
         const GitHubReview::Comment &cm = t[i];
-        QTextBlockFormat head;
-        head.setTopMargin(i == 0 ? 2 : 10);
-        head.setBottomMargin(4);
-        head.setLeftMargin(i == 0 ? 0 : 24);
+        c.insertBlock(QTextBlockFormat(), QTextCharFormat());
+        table.setTopMargin(i == 0 ? 4 : 0);
+        QTextTable *row = c.insertTable(1, 2, table);
+        // A rule over each reply, across both columns.
         if (i > 0)
-            c.insertBlock(head);
-        else
-            c.setBlockFormat(head);
-        QString line;
-        if (i == 0)
-            line += QStringLiteral("<a href=\"yadiff:collapse\" style=\"text-decoration:none\">▾</a>&nbsp;");
-        else
-            line += QStringLiteral("↳&nbsp;");
+            for (int col = 0; col < 2; ++col) {
+                QTextTableCellFormat cell;
+                cell.setTopBorder(1);
+                cell.setTopBorderBrush(rule);
+                cell.setTopBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+                cell.setTopPadding(8);
+                row->cellAt(0, col).setFormat(cell);
+            }
+        QTextCursor face = row->cellAt(0, 0).firstCursorPosition();
+        QTextImageFormat img;
+        img.setName(ReviewStyle::avatarUrl(cm.author));
+        img.setWidth(28);
+        img.setHeight(28);
+        face.insertImage(img);
+
+        QTextCursor body = row->cellAt(0, 1).firstCursorPosition();
         const QString who = QStringLiteral("<b>%1</b>").arg(cm.author.toHtmlEscaped());
-        line += cm.url.isEmpty() ? who : QStringLiteral("<a href=\"%1\">%2</a>").arg(cm.url.toHtmlEscaped(), who);
-        line += QStringLiteral(" <span style=\"color:%1\">· %2</span>").arg(muted, GitHubReview::displayTime(cm.createdAt));
-        if (i == 0 && cm.startLine > 0 && cm.startLine < cm.line)
-            line += QStringLiteral(" <span style=\"color:%1\">· %2</span>")
-                        .arg(muted, tr("lines %1–%2").arg(cm.startLine).arg(cm.line));
-        if (i == 0 && cm.status != GitHubReview::ThreadStatus::None)
-            line += QStringLiteral(" · <b style=\"color:%1\">%2</b>")
-                        .arg(GitHubReview::isOpen(cm.status) ? palette().color(QPalette::Link).name() : muted,
-                             GitHubReview::statusName(cm.status).toHtmlEscaped());
-        c.insertHtml(line);
-        // The body, indented like its header.
+        QString line = cm.url.isEmpty() ? who : QStringLiteral("<a href=\"%1\" style=\"text-decoration:none; color:%2\">%3</a>")
+                                                    .arg(cm.url.toHtmlEscaped(), text.name(), who);
+        line += QStringLiteral("&nbsp;&nbsp;<span style=\"color:%1\">%2</span>").arg(muted, GitHubReview::displayTime(cm.createdAt));
+        body.insertHtml(line);
         QTextBlockFormat bodyFormat;
-        bodyFormat.setLeftMargin(i == 0 ? 16 : 40);
-        c.insertBlock(bodyFormat);
-        const int bodyStart = c.position();
-        c.insertFragment(QTextDocumentFragment::fromMarkdown(cleanMarkup(cm.body), QTextDocument::MarkdownDialectGitHub));
-        for (QTextBlock b = doc.findBlock(bodyStart); b.isValid() && b.position() <= c.position(); b = b.next()) {
-            QTextCursor bc(b);
-            QTextBlockFormat f = b.blockFormat();
-            f.setLeftMargin(f.leftMargin() + (i == 0 ? 16 : 40));
-            bc.setBlockFormat(f);
+        bodyFormat.setTopMargin(3);
+        body.insertBlock(bodyFormat, QTextCharFormat());
+        body.insertFragment(QTextDocumentFragment::fromMarkdown(cleanMarkup(cm.body), QTextDocument::MarkdownDialectGitHub));
+
+        // The upvote: a button with the count, coloured once it's yours.
+        if (reviewing || cm.likes > 0) {
+            QTextBlockFormat likeFormat;
+            likeFormat.setTopMargin(4);
+            body.insertBlock(likeFormat, QTextCharFormat());
+            const QString label = cm.likes > 0 ? QStringLiteral("\U0001F44D&nbsp;%1").arg(cm.likes)
+                                               : QStringLiteral("\U0001F44D&nbsp;%1").arg(tr("Upvote"));
+            QString tip = cm.likedByMe ? tr("You upvoted this. Click to take it back.") : tr("Upvote");
+            if (!cm.likedBy.isEmpty())
+                tip = tr("Upvoted by %1").arg(cm.likedBy.join(QStringLiteral(", "))) + QStringLiteral("\n") + tip;
+            const QColor bg = cm.likedByMe ? ReviewStyle::mix(base, link, 0.22) : ReviewStyle::mix(base, text, 0.11);
+            const QString fg = cm.likedByMe ? link.name() : muted;
+            const QString chip = QStringLiteral("<span style=\"background-color:%1; color:%2;%3\">&nbsp;%4&nbsp;</span>")
+                                     .arg(bg.name(), fg, cm.likedByMe ? QStringLiteral(" font-weight:600;") : QString(), label);
+            body.insertHtml(reviewing ? QStringLiteral("<a href=\"yadiff:like/%1\" style=\"text-decoration:none\" title=\"%2\">%3</a>")
+                                            .arg(cm.id)
+                                            .arg(tip.toHtmlEscaped(), chip)
+                                      : chip);
         }
+        c.movePosition(QTextCursor::End);
     }
-    // Reply and resolve links, unless a reply is being written.
-    if (m_file.reviewEnabled && !(m_draft && m_draft->threadId == t.first().id)) {
+    // Reply and resolve, unless a reply is being written.
+    if (reviewing && !(m_draft && m_draft->threadId == root.id)) {
         QTextBlockFormat links;
-        links.setTopMargin(6);
-        links.setBottomMargin(2);
-        links.setLeftMargin(16);
-        c.insertBlock(links);
-        QString html = QStringLiteral("<a href=\"yadiff:reply\">%1</a>").arg(tr("Reply"));
+        links.setTopMargin(8);
+        c.insertBlock(links, QTextCharFormat());
+        const QString button = QStringLiteral("<a href=\"yadiff:%1\" style=\"text-decoration:none\"><span style=\"background-color:%2; "
+                                              "color:%3;\">&nbsp;&nbsp;%4&nbsp;&nbsp;</span></a>");
+        const QString bg = ReviewStyle::mix(base, link, 0.13).name();
+        QString html = button.arg(QStringLiteral("reply"), bg, link.name(), tr("Reply"));
         if (!m_file.threadStatuses.isEmpty()) {
-            const bool open = GitHubReview::isOpen(t.first().status);
-            html += QStringLiteral(" &nbsp;·&nbsp; <a href=\"yadiff:%1\">%2</a>")
-                        .arg(open ? QStringLiteral("resolve") : QStringLiteral("reactivate"), open ? tr("Resolve") : tr("Reactivate"));
+            const bool open = GitHubReview::isOpen(root.status);
+            html += QStringLiteral("&nbsp;&nbsp;")
+                  + button.arg(open ? QStringLiteral("resolve") : QStringLiteral("reactivate"), bg, link.name(),
+                               open ? tr("Resolve") : tr("Reactivate"));
         }
         c.insertHtml(html);
     }
     // Code (inline and fenced blocks) in the diff's monospace font; blocks on a shaded band.
     const QFont mono = Settings::font();
-    QColor codeBg = palette().color(QPalette::Text);
+    QColor codeBg = text;
     codeBg.setAlpha(22);
     for (QTextBlock b = doc.begin(); b.isValid(); b = b.next()) {
         const bool fence = b.blockFormat().hasProperty(QTextFormat::BlockCodeFence);
@@ -651,6 +729,18 @@ void DiffPane::threadAction(qint64 threadId, const QString &action)
         emit threadStatusRequested(threadId, GitHubReview::ThreadStatus::Resolved);
     else if (action == QLatin1String("reactivate"))
         emit threadStatusRequested(threadId, GitHubReview::ThreadStatus::Active);
+    else if (action.startsWith(QLatin1String("like/")))
+        toggleLike(action.mid(5).toLongLong());
+}
+
+void DiffPane::toggleLike(qint64 commentId)
+{
+    for (const GitHubReview::Thread &t : std::as_const(m_file.threads))
+        for (const GitHubReview::Comment &c : t)
+            if (c.id == commentId) {
+                emit likeRequested(commentId, !c.likedByMe);
+                return;
+            }
 }
 
 bool DiffPane::replaceDraft()
@@ -767,7 +857,7 @@ void DiffPane::applyCommentHeights()
     auto apply = [](CodeView *v, CodeView *other) {
         const QVector<Row> &rows = v->rows();
         for (int i = 0; i < rows.size(); ++i) {
-            if (!rows[i].comment || !rows[i].commentExpanded)
+            if (!rows[i].comment)
                 continue;
             const int lines = v->commentLinesNeeded(i);
             v->setRowLineCount(i, lines);

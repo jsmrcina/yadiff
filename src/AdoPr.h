@@ -101,7 +101,8 @@ std::optional<Resolved> resolve(const Ref &ref, const AdoAuth::Credential &cred,
 // be told apart from a thread id. threadOf() gives any comment id's thread.
 constexpr qint64 kReplyBase = 100000;
 inline qint64 threadOf(qint64 commentId) { return commentId < 0 ? -commentId / kReplyBase : commentId; }
-QVector<GitHubReview::Comment> parseThreads(const QByteArray &json, const QUrl &webUrl);
+// `myId` (the signed-in user) marks the comments they liked.
+QVector<GitHubReview::Comment> parseThreads(const QByteArray &json, const QUrl &webUrl, const QString &myId = {});
 QByteArray threadPayload(const QString &path, const QString &side, int line, int startLine, const QString &body);
 
 // Thread status in the API's words ("active", "fixed", "wontFix", "closed", "byDesign",
@@ -112,6 +113,8 @@ bool setThreadStatus(const Ref &ref, const AdoAuth::Credential &cred, qint64 thr
                      QString *error);
 
 std::optional<QVector<GitHubReview::Comment>> fetchComments(const Ref &ref, const AdoAuth::Credential &cred, QString *error);
+// Likes or unlikes a comment (any id parseThreads gave, root or reply).
+bool setLiked(const Ref &ref, const AdoAuth::Credential &cred, qint64 commentId, bool liked, QString *error);
 std::optional<GitHubReview::Comment> post(const Ref &ref, const AdoAuth::Credential &cred, const QString &path,
                                           const QString &side, int line, int startLine, const QString &body, QString *error);
 std::optional<GitHubReview::Comment> reply(const Ref &ref, const AdoAuth::Credential &cred, qint64 threadId,

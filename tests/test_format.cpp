@@ -146,6 +146,25 @@ private slots:
         GitHubReview::parseThreadStates(R"({"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}})", &next);
         QVERIFY(next.isEmpty());
         QCOMPARE(GitHubReview::statusName(GitHubReview::ThreadStatus::WontFix), QStringLiteral("Won't fix"));
+
+        // 👍 reactions for every comment of each thread, by fullDatabaseId (a 64-bit string).
+        QHash<qint64, GitHubReview::Likes> likes;
+        const auto withLikes = GitHubReview::parseThreadStates(R"({"data":{"repository":{"pullRequest":{"reviewThreads":{
+            "pageInfo":{"hasNextPage":false},
+            "nodes":[{"id":"PRRT_a","isResolved":false,"comments":{"nodes":[
+                {"fullDatabaseId":"3000000001","reactionGroups":[{"content":"HEART","viewerHasReacted":true,"reactors":{"totalCount":4}},
+                                                                {"content":"THUMBS_UP","viewerHasReacted":true,"reactors":{"totalCount":2}}]},
+                {"fullDatabaseId":"3000000002","reactionGroups":[{"content":"THUMBS_UP","viewerHasReacted":false,"reactors":{"totalCount":0}}]}]}}]}}}}})",
+                                                               nullptr, &likes);
+        QVERIFY(withLikes.contains(3000000001LL));
+        QCOMPARE(likes.value(3000000001LL).count, 2);
+        QVERIFY(likes.value(3000000001LL).mine);
+        QCOMPARE(likes.value(3000000002LL).count, 0);
+        QVERIFY(!likes.value(3000000002LL).mine);
+        // The REST comments carry the count and the id to react to.
+        const auto rest = GitHubReview::parseComments(R"([{"id":5,"node_id":"PRRC_x","reactions":{"+1":3,"-1":1},"body":"b"}])");
+        QCOMPARE(rest.first().likes, 3);
+        QCOMPARE(rest.first().nodeId, QStringLiteral("PRRC_x"));
     }
 
     void singleChunkWithContext()

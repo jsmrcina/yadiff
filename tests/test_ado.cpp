@@ -132,7 +132,8 @@ private:
         } else if (r.path.contains("/pullRequests/7/threads")) {
             body = R"({"value":[
               {"id":5,"isDeleted":false,"status":"active","threadContext":{"filePath":"/a.txt","rightFileStart":{"line":2,"offset":1},"rightFileEnd":{"line":2,"offset":5}},
-               "comments":[{"id":1,"parentCommentId":0,"content":"Why TWO?","commentType":"text","author":{"displayName":"Alice"},"publishedDate":"2026-01-01T00:00:00Z"},
+               "comments":[{"id":1,"parentCommentId":0,"content":"Why TWO?","commentType":"text","author":{"displayName":"Alice"},"publishedDate":"2026-01-01T00:00:00Z",
+                            "usersLiked":[{"id":"USER-1","displayName":"Test User"},{"id":"user-9","displayName":"Zed"}]},
                            {"id":2,"parentCommentId":1,"content":"Because.","commentType":"text","author":{"displayName":"Bob"},"publishedDate":"2026-01-01T01:00:00Z"},
                            {"id":3,"parentCommentId":0,"content":"Bob changed the status","commentType":"system","author":{"displayName":"Bob"}}]},
               {"id":6,"isDeleted":false,"comments":[{"id":1,"parentCommentId":0,"content":"Overall fine","commentType":"text","author":{"displayName":"Carol"}}]},
@@ -698,6 +699,20 @@ private slots:
         QCOMPARE(threads[0].size(), 2);
         QCOMPARE(threads[1].first().side, QStringLiteral("LEFT"));
         QCOMPARE(threads[1].first().startLine, 1);
+
+        // Upvotes ("likes"): counted with who gave them, yours marked; given with a POST to the
+        // comment's likes and taken back with a DELETE, for roots and replies alike.
+        QCOMPARE(threads[0].first().likes, 2);
+        QVERIFY(threads[0].first().likedByMe); // user ids compare without case
+        QCOMPARE(threads[0].first().likedBy, (QStringList{QStringLiteral("Test User"), QStringLiteral("Zed")}));
+        QCOMPARE(threads[0][1].likes, 0);
+        QVERIFY(!threads[0][1].likedByMe);
+        QVERIFY2(PrReview::setLiked(cmp, threads[0][1], true, &error), qPrintable(error));
+        QCOMPARE(ado.requests.last().method, QByteArray("POST"));
+        QVERIFY2(ado.requests.last().path.contains("/pullRequests/7/threads/5/comments/2/likes?"), ado.requests.last().path.constData());
+        QVERIFY(PrReview::setLiked(cmp, threads[0].first(), false, &error));
+        QCOMPARE(ado.requests.last().method, QByteArray("DELETE"));
+        QVERIFY(ado.requests.last().path.contains("/pullRequests/7/threads/5/comments/1/likes?"));
 
         // Thread status: read with the threads, changed with a PATCH of the thread.
         using TS = GitHubReview::ThreadStatus;

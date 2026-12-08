@@ -29,6 +29,8 @@ using ThreadStatus = GitHubReview::ThreadStatus;
 QVector<ThreadStatus> threadStatuses(const Comparison &cmp);
 QString threadStatusName(const Comparison &cmp, ThreadStatus status); // GitHub's Active is "Unresolved"
 // `root` is the thread's first comment (as fetched).
+// Upvotes a comment, or takes the upvote back: a like on Azure DevOps, a 👍 on GitHub.
+bool setLiked(const Comparison &cmp, const GitHubReview::Comment &comment, bool liked, QString *error);
 bool setThreadStatus(const Comparison &cmp, const GitHubReview::Comment &root, ThreadStatus status, QString *error);
 
 // Voting. The votes this host offers, in menu order: GitHub approves or requests
