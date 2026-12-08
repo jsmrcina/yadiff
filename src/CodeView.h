@@ -27,6 +27,7 @@ struct Row {
     GitHubReview::ThreadStatus commentStatus = GitHubReview::ThreadStatus::None;
     QString commentAuthor;
     QString commentSummaryHtml;
+    QHash<QString, QString> commentTips; // expanded: tooltips of the thread's links, by href
     // Expanded comment rows being written to: an editor under the thread (a reply), or
     // alone (a new thread). The text survives rebuilds through the row.
     bool compose = false;

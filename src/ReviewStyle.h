@@ -3,6 +3,7 @@
 #include "GitHubReview.h"
 
 #include <QColor>
+#include <QHash>
 #include <QImage>
 #include <QString>
 #include <QTextBrowser>
@@ -33,9 +34,17 @@ QString pill(const QString &text, const QColor &background);
 } // namespace ReviewStyle
 
 // A QTextBrowser that draws the avatars named by ReviewStyle::avatarUrl().
+// Also shows `tips` over the links they belong to (by href): Qt 6.8's HTML import drops
+// the title attribute.
 class ReviewBrowser : public QTextBrowser
 {
 public:
     using QTextBrowser::QTextBrowser;
+    QHash<QString, QString> tips;
     QVariant loadResource(int type, const QUrl &name) override;
+    // The tooltip over a point of the viewport (empty: none).
+    QString tipAt(const QPoint &viewportPos) const { return tips.value(anchorAt(viewportPos)); }
+
+protected:
+    bool viewportEvent(QEvent *event) override;
 };

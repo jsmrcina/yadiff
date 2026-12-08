@@ -937,6 +937,7 @@ CommentWidget *CodeView::makeCommentWidget(int row)
         b->viewport()->setAutoFillBackground(false);
         b->setStyleSheet(QStringLiteral("QTextBrowser { background: transparent; }"));
         b->setHtml(r.commentHtml);
+        b->tips = r.commentTips;
         ReviewStyle::plainLinks(b->document());
         connect(b, &QTextBrowser::anchorClicked, this, [this, thread](const QUrl &url) {
             if (url.scheme() != QLatin1String("yadiff"))

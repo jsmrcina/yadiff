@@ -1,6 +1,8 @@
 #include "ReviewStyle.h"
 
 #include <QFont>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -93,6 +95,19 @@ QString pill(const QString &text, const QColor &background)
 }
 
 } // namespace ReviewStyle
+
+bool ReviewBrowser::viewportEvent(QEvent *event)
+{
+    if (event->type() == QEvent::ToolTip) {
+        const auto *help = static_cast<QHelpEvent *>(event);
+        if (const QString tip = tipAt(help->pos()); !tip.isEmpty())
+            QToolTip::showText(help->globalPos(), tip, viewport());
+        else
+            QToolTip::hideText();
+        return true;
+    }
+    return QTextBrowser::viewportEvent(event);
+}
 
 QVariant ReviewBrowser::loadResource(int type, const QUrl &name)
 {

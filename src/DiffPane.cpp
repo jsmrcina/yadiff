@@ -514,7 +514,7 @@ Row DiffPane::makeCommentRow(const GitHubReview::Thread &t) const
     r.commentExpanded = m_expandedThreads.contains(first.id);
     if (r.commentExpanded) {
         // The text is only reserved space; the thread is drawn over it (see CodeView).
-        r.commentHtml = threadHtml(t);
+        r.commentHtml = threadHtml(t, &r.commentTips);
         r.composeLabel = tr("Reply to %1").arg(first.author);
         r.composeAction = tr("Reply");
         r.tooltip = tr("Right-click to reply.");
@@ -569,7 +569,7 @@ Row DiffPane::makeCommentRow(const GitHubReview::Thread &t) const
     return r;
 }
 
-QString DiffPane::threadHtml(const GitHubReview::Thread &t) const
+QString DiffPane::threadHtml(const GitHubReview::Thread &t, QHash<QString, QString> *tips) const
 {
     // Built as a document so each comment's Markdown (and the HTML inside it, as Azure
     // DevOps bots write) is rendered properly, then handed to the card as HTML.
@@ -584,8 +584,9 @@ QString DiffPane::threadHtml(const GitHubReview::Thread &t) const
     const bool reviewing = m_file.reviewEnabled;
 
     // The header: collapse arrow, state, where, how many.
-    QString head = QStringLiteral("<a href=\"yadiff:collapse\" style=\"text-decoration:none\" title=\"%1\">▾</a>&nbsp;&nbsp;")
-                       .arg(tr("Collapse the thread"));
+    QString head = QStringLiteral("<a href=\"yadiff:collapse\" style=\"text-decoration:none\">▾</a>&nbsp;&nbsp;");
+    if (tips)
+        tips->insert(QStringLiteral("yadiff:collapse"), tr("Collapse the thread"));
     if (root.status != GitHubReview::ThreadStatus::None)
         head += ReviewStyle::pill(GitHubReview::statusName(root.status), ReviewStyle::statusColor(root.status, Settings::isDarkTheme()))
               + QStringLiteral("&nbsp;&nbsp;");
@@ -650,10 +651,10 @@ QString DiffPane::threadHtml(const GitHubReview::Thread &t) const
             const QString fg = cm.likedByMe ? link.name() : muted;
             const QString chip = QStringLiteral("<span style=\"background-color:%1; color:%2;%3\">&nbsp;%4&nbsp;</span>")
                                      .arg(bg.name(), fg, cm.likedByMe ? QStringLiteral(" font-weight:600;") : QString(), label);
-            body.insertHtml(reviewing ? QStringLiteral("<a href=\"yadiff:like/%1\" style=\"text-decoration:none\" title=\"%2\">%3</a>")
-                                            .arg(cm.id)
-                                            .arg(tip.toHtmlEscaped(), chip)
-                                      : chip);
+            const QString href = QStringLiteral("yadiff:like/%1").arg(cm.id);
+            if (tips)
+                tips->insert(href, tip);
+            body.insertHtml(reviewing ? QStringLiteral("<a href=\"%1\" style=\"text-decoration:none\">%2</a>").arg(href, chip) : chip);
         }
         c.movePosition(QTextCursor::End);
     }

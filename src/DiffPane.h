@@ -236,7 +236,8 @@ private:
     void highlightWord(const QString &word);
     void indexThreads();
     Row makeCommentRow(const GitHubReview::Thread &t) const;
-    QString threadHtml(const GitHubReview::Thread &t) const;
+    // The thread as HTML; `tips` gets the tooltips of its links (by href).
+    QString threadHtml(const GitHubReview::Thread &t, QHash<QString, QString> *tips = nullptr) const;
     void toggleThread(qint64 threadId);
     void threadAction(qint64 threadId, const QString &action);
     const GitHubReview::Thread &threadAt(int index) const { return index < 0 ? m_draftThread : m_file.threads[index]; }

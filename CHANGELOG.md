@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 (2026-12-08)
+
+- **Fix: on Windows, hovering an upvote button didn't say who upvoted.** The tooltip was the
+  link's HTML `title`, which the Qt version in the Windows build drops. The thread now shows its
+  link tooltips itself.
+
 ## 1.3.0 (2026-12-08)
 
 - **Upvote review comments.** Every comment in a thread has an upvote button with its count,

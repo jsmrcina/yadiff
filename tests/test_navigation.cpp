@@ -2,6 +2,7 @@
 #include "ComparisonArgs.h"
 #include "CodeView.h"
 #include "DiffPane.h"
+#include "ReviewStyle.h"
 #include "PrInbox.h"
 #include "PrListDialog.h"
 #include "PrOverviewPanel.h"
@@ -1012,7 +1013,15 @@ private slots:
         QVERIFY(!html.contains(QStringLiteral("hidden-agent-marker")));
         // Upvotes: each comment has its button and count; clicking gives one or takes yours back.
         QVERIFY(html.contains(QStringLiteral("yadiff:like/1")) && html.contains(QStringLiteral("yadiff:like/2")));
-        QVERIFY(html.contains(QStringLiteral("Upvoted by bob, carol")));
+        auto *threadBrowser = dynamic_cast<ReviewBrowser *>(browser);
+        QVERIFY(threadBrowser);
+        QVERIFY(threadBrowser->tips.value(QStringLiteral("yadiff:like/1")).contains(QStringLiteral("Upvoted by bob, carol")));
+        // Hovering the button shows it (found by where the link is drawn).
+        const QTextCursor likeAt = browser->document()->find(QStringLiteral("\U0001F44D"));
+        QVERIFY(!likeAt.isNull());
+        QTextCursor at(browser->document());
+        at.setPosition(likeAt.selectionStart() + 1);
+        QCOMPARE(threadBrowser->tipAt(browser->cursorRect(at).center()), threadBrowser->tips.value(QStringLiteral("yadiff:like/1")));
         QVector<std::pair<qint64, bool>> likes;
         connect(&pane, &DiffPane::likeRequested, [&](qint64 id, bool like) { likes.push_back({id, like}); });
         emit browser->anchorClicked(QUrl(QStringLiteral("yadiff:like/1")));
