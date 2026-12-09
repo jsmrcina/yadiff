@@ -877,7 +877,13 @@ private:
 
 void CodeView::clearCommentWidgets()
 {
-    qDeleteAll(m_commentWidgets);
+    // Later, not now: this runs from a card's own click (open, collapse), and the widget
+    // handling that click must outlive it. Taken off the view at once, so it's gone from it.
+    for (CommentWidget *w : std::as_const(m_commentWidgets)) {
+        w->hide();
+        w->setParent(nullptr);
+        w->deleteLater();
+    }
     m_commentWidgets.clear();
 }
 

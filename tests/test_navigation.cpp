@@ -1113,6 +1113,57 @@ private slots:
         }
     }
 
+    void threadsOpenAndCloseWithTheMouse()
+    {
+        // Real clicks: the card or link clicked is rebuilt away while it handles the click.
+        GitHubReview::Comment root;
+        root.id = 1;
+        root.path = QStringLiteral("f.txt");
+        root.side = QStringLiteral("RIGHT");
+        root.line = 2;
+        root.author = QStringLiteral("alice");
+        root.body = QStringLiteral("Why?");
+        root.status = GitHubReview::ThreadStatus::Active;
+        FileView v;
+        v.diff = DiffModel::parseUnified(QStringLiteral("@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"));
+        v.title = v.fileName = QStringLiteral("f.txt");
+        v.paths = {QStringLiteral("f.txt"), QStringLiteral("f.txt")};
+        v.threads = GitHubReview::threads({root});
+        v.reviewEnabled = true;
+        for (const auto mode : {DiffPane::Mode::Inline, DiffPane::Mode::SideBySide}) {
+            DiffPane pane;
+            pane.resize(1000, 400);
+            pane.setMode(mode);
+            pane.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&pane));
+            pane.setFile(v);
+            for (int round = 0; round < 2; ++round) {
+                QWidget *card = nullptr;
+                CodeView *view = nullptr;
+                for (CodeView *cv : pane.findChildren<CodeView *>())
+                    for (QLabel *l : cv->findChildren<QLabel *>())
+                        if (cv->isVisible() && l->text().contains(QStringLiteral("alice"))) {
+                            card = l->parentWidget()->parentWidget();
+                            view = cv;
+                        }
+                QVERIFY(card);
+                QTest::mouseClick(card, Qt::LeftButton, {}, QPoint(card->width() / 2, card->height() / 2));
+                QTRY_VERIFY(pane.isThreadExpanded(1));
+                QApplication::processEvents();
+                auto *browser = view->findChild<QTextBrowser *>();
+                QVERIFY(browser);
+                const QTextCursor arrow = browser->document()->find(QStringLiteral("\u25BE"));
+                QVERIFY(!arrow.isNull());
+                QTextCursor at(browser->document());
+                at.setPosition(arrow.selectionStart());
+                const QPoint p = browser->cursorRect(at).center() + QPoint(3, 0);
+                QTest::mouseClick(browser->viewport(), Qt::LeftButton, {}, p);
+                QTRY_VERIFY(!pane.isThreadExpanded(1));
+                QApplication::processEvents();
+            }
+        }
+    }
+
     void threadCardsFollowTheirLinesWhileEditing()
     {
         GitHubReview::Comment root;

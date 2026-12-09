@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.2 (2026-12-09)
+
+- **Fix: collapsing a review thread could crash yadiff.** Clicking the thread's ▾ (or a collapsed
+  thread's card) rebuilds the threads, and the rebuild deleted the card that was still handling
+  the click. Old cards are now deleted once the click is over.
+
 ## 1.3.1 (2026-12-08)
 
 - **Fix: on Windows, hovering an upvote button didn't say who upvoted.** The tooltip was the
