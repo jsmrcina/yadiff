@@ -10,6 +10,7 @@
 #include "SettingsDialog.h"
 #include "Shortcuts.h"
 #include "SearchBar.h"
+#include "SearchResults.h"
 #include "Settings.h"
 #include "Syntax.h"
 #include "AdoAuth.h"
@@ -88,28 +89,31 @@
 
 namespace {
 
-// Small glyph for the view toggle: one column (inline) or two (side by side).
-QIcon viewIcon(bool sideBySide, const QColor &color)
+// Small glyph for the view buttons: 0 one column (inline), 1 two columns (side by side),
+// 2 and 3 two columns with only the left or right one drawn in full.
+QIcon viewIcon(int view, const QColor &color)
 {
     QPixmap pm(32, 32);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(color, 2));
-    p.setBrush(Qt::NoBrush);
-    if (sideBySide) {
-        p.drawRoundedRect(QRectF(3, 5, 11, 22), 2, 2);
-        p.drawRoundedRect(QRectF(18, 5, 11, 22), 2, 2);
+    QColor faint = color;
+    faint.setAlphaF(0.3);
+    auto column = [&](const QRectF &r, bool shown) {
+        p.setPen(QPen(shown ? color : faint, 2, shown ? Qt::SolidLine : Qt::DotLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(r, 2, 2);
+        if (!shown)
+            return;
+        p.setPen(QPen(color, 2));
+        for (int y : {11, 16, 21})
+            p.drawLine(QPointF(r.left() + 3, y), QPointF(r.right() - 3, y));
+    };
+    if (view == 0) {
+        column(QRectF(6, 5, 20, 22), true);
     } else {
-        p.drawRoundedRect(QRectF(6, 5, 20, 22), 2, 2);
-    }
-    for (int y : {11, 16, 21}) {
-        if (sideBySide) {
-            p.drawLine(6, y, 11, y);
-            p.drawLine(21, y, 26, y);
-        } else {
-            p.drawLine(10, y, 22, y);
-        }
+        column(QRectF(3, 5, 11, 22), view != 3);
+        column(QRectF(18, 5, 11, 22), view != 2);
     }
     return QIcon(pm);
 }
@@ -235,8 +239,17 @@ MainWindow::MainWindow(GitRepo repo, Comparison cmp, QWidget *parent)
     auto *rightLayout = new QVBoxLayout(right);
     rightLayout->setContentsMargins(0, 0, 0, 0);
     rightLayout->setSpacing(0);
+    // Find in all files lists its matches in a pane under the diff.
+    m_results = new SearchResults;
+    m_results->hide();
+    auto *diffSplit = new QSplitter(Qt::Vertical);
+    diffSplit->setChildrenCollapsible(false);
+    diffSplit->addWidget(m_pane);
+    diffSplit->addWidget(m_results);
+    diffSplit->setStretchFactor(0, 3);
+    diffSplit->setStretchFactor(1, 1);
     rightLayout->addWidget(createCommitBar());
-    rightLayout->addWidget(m_pane, 1);
+    rightLayout->addWidget(diffSplit, 1);
     rightLayout->addWidget(m_search);
 
     auto *splitter = new QSplitter(Qt::Horizontal);
@@ -284,6 +297,10 @@ MainWindow::MainWindow(GitRepo repo, Comparison cmp, QWidget *parent)
             }
     });
     connect(m_pane, &DiffPane::modeChanged, this, [this](DiffPane::Mode) { updateViewToggle(); });
+    connect(m_pane, &DiffPane::paneVisibilityChanged, this, [this](int which) {
+        Settings::setPaneVisibility(which);
+        updateViewToggle();
+    });
     connect(m_pane, &DiffPane::modifiedChanged, this, [this] {
         updateEditActions();
         updateTitle();
@@ -322,6 +339,7 @@ MainWindow::MainWindow(GitRepo repo, Comparison cmp, QWidget *parent)
             *m_searchCancel = true;
     });
     connect(m_pane, &DiffPane::searchResultsChanged, this, &MainWindow::updateSearchResult);
+    connect(m_results, &SearchResults::matchActivated, this, &MainWindow::openSearchHit);
 
     m_searchTimer = new QTimer(this);
     m_searchTimer->setSingleShot(true);
@@ -334,6 +352,8 @@ MainWindow::MainWindow(GitRepo repo, Comparison cmp, QWidget *parent)
         m_pane->clearSearch();
         m_matchCounts.clear();
         m_files->setMatchCounts({});
+        m_results->hide();
+        m_results->clear();
         m_pane->setFocus();
     });
 
@@ -597,6 +617,15 @@ void MainWindow::createActions()
         runSearch();
     });
     findAct->setShortcuts({QKeySequence(Qt::Key_F3), QKeySequence::Find});
+    QAction *findAll = editMenu->addAction(tr("Find in &all files…"), this, [this] {
+        // Every changed file; a selected word (or part of a line) becomes what to find.
+        if (const QString word = m_pane->selectedWord(); !word.isEmpty())
+            m_search->setText(word);
+        m_search->setScope(SearchBar::Scope::AllChanges);
+        m_search->activate();
+        runSearch();
+    });
+    findAll->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
     QAction *findNext = editMenu->addAction(tr("Find &next"), this, [this] { searchNext(true); });
     findNext->setShortcut(QKeySequence(Qt::Key_F8));
     QAction *findPrev = editMenu->addAction(tr("Find pre&vious"), this, [this] { searchNext(false); });
@@ -674,36 +703,33 @@ void MainWindow::createActions()
     m_toggleViewAct = viewMenu->addAction(tr("&Toggle inline / side by side"), this,
                                           [this] { setSideBySide(m_pane->mode() != DiffPane::Mode::SideBySide); });
     m_toggleViewAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
-    auto *modeGroup = new QActionGroup(this);
-    m_inlineAct = viewMenu->addAction(tr("&Inline"), this, [this] { setSideBySide(false); });
-    m_sideAct = viewMenu->addAction(tr("&Side by side"), this, [this] { setSideBySide(true); });
-    for (QAction *a : {m_inlineAct, m_sideAct}) {
+    // One choice of four, also the toolbar's buttons: inline, or side by side with both
+    // panes or just one.
+    m_viewGroup = new QActionGroup(this);
+    m_inlineAct = viewMenu->addAction(tr("&Inline"), this, [this] { setView(0); });
+    m_sideAct = viewMenu->addAction(tr("&Side by side"), this, [this] { setView(1); });
+    m_leftOnlyAct = viewMenu->addAction(tr("Show &left only"), this, [this] { setView(2); });
+    m_rightOnlyAct = viewMenu->addAction(tr("Show &right only"), this, [this] { setView(3); });
+    const QColor glyph = palette().color(QPalette::ButtonText);
+    const QString tips[] = {tr("Inline: one column, removed lines above added ones (%1)"),
+                            tr("Side by side: old on the left, new on the right (%1)"),
+                            tr("Left only: just the old side (%1)"), tr("Right only: just the new side (%1)")};
+    const QKeySequence keys[] = {QKeySequence(Qt::CTRL | Qt::Key_1), QKeySequence(Qt::CTRL | Qt::Key_2),
+                                 QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_1), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_2)};
+    int i = 0;
+    for (QAction *a : {m_inlineAct, m_sideAct, m_leftOnlyAct, m_rightOnlyAct}) {
         a->setCheckable(true);
-        modeGroup->addAction(a);
+        a->setIcon(viewIcon(i, glyph));
+        a->setShortcut(keys[i]);
+        a->setToolTip(tips[i].arg(keys[i].toString(QKeySequence::NativeText)));
+        m_viewGroup->addAction(a);
+        ++i;
     }
-    m_inlineAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_1));
-    m_sideAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_2));
-    viewMenu->addSeparator();
-    m_paneGroup = new QActionGroup(this);
-    const QString paneNames[] = {tr("Show &both"), tr("Show &left only"), tr("Show &right only")};
-    QAction *paneActs[3];
-    for (int i : {1, 2, 0}) {
-        QAction *a = viewMenu->addAction(paneNames[i]);
-        a->setCheckable(true);
-        a->setData(i);
-        a->setChecked(Settings::paneVisibility() == i);
-        m_paneGroup->addAction(a);
-        paneActs[i] = a;
-        connect(a, &QAction::triggered, this, [this, i] {
-            Settings::setPaneVisibility(i);
-            if (i != 0 && m_pane->mode() != DiffPane::Mode::SideBySide)
-                setSideBySide(true);
-            m_pane->setPaneVisibility(i);
-        });
-    }
-    paneActs[1]->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_1));
-    paneActs[2]->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_2));
-    paneActs[0]->setShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_3));
+    m_inlineAct->setIconText(tr("Inline"));
+    m_sideAct->setIconText(tr("Side by side"));
+    m_leftOnlyAct->setIconText(tr("Left"));
+    m_rightOnlyAct->setIconText(tr("Right"));
+    m_sideAct->setShortcuts({keys[1], QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_3)}); // the old "Show both"
     viewMenu->addSeparator();
     m_languageMenu = viewMenu->addMenu(tr("&Language"));
     m_languageMenu->setEnabled(Syntax::available());
@@ -1151,9 +1177,11 @@ void MainWindow::createActions()
     helpMenu->addAction(tr("&About yadiff"), this, [this] {
         QMessageBox::about(this, tr("About yadiff"),
                            tr("<b>yadiff</b> %1<br>A graphical diff viewer for Git.<br><br>"
-                              "F3 / F8 / F7: find, next, previous &nbsp; Ctrl+G: go to line<br>"
+                              "F3 / F8 / F7: find, next, previous &nbsp; Ctrl+Shift+F: find in all files<br>"
+                              "Ctrl+G: go to line<br>"
                               "Alt+Down / Alt+Up: next / previous change<br>"
-                              "Ctrl+T: toggle inline / side by side &nbsp; Ctrl+M: mark file<br>"
+                              "Ctrl+T: toggle inline / side by side &nbsp; Ctrl+Alt+1 / 2: left / right only<br>"
+                              "Ctrl+M: mark file<br>"
                               "Ctrl+E: edit in place, Ctrl+S: save<br>"
                               "Right-click a change, or a file, for more.<br><br>"
                               "Log: %2")
@@ -1254,11 +1282,13 @@ void MainWindow::createToolBar()
     tb->addAction(m_saveAct);
     tb->addSeparator();
 
-    m_viewToggle = new QToolButton;
-    m_viewToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_viewToggle->setAutoRaise(true);
-    connect(m_viewToggle, &QToolButton::clicked, m_toggleViewAct, &QAction::trigger);
-    tb->addWidget(m_viewToggle);
+    for (QAction *a : {m_inlineAct, m_sideAct, m_leftOnlyAct, m_rightOnlyAct}) {
+        auto *b = new QToolButton;
+        b->setDefaultAction(a);
+        b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        b->setAutoRaise(true);
+        tb->addWidget(b);
+    }
 
     // Same option as Diff > Ignore all whitespace (git diff -w).
     m_whitespaceToggle = new QToolButton;
@@ -1496,12 +1526,8 @@ void MainWindow::showCommitStep(int index)
 
 void MainWindow::updateViewToggle()
 {
-    const bool side = m_pane->mode() == DiffPane::Mode::SideBySide;
-    (side ? m_sideAct : m_inlineAct)->setChecked(true);
-    m_viewToggle->setText(side ? tr("Side by side") : tr("Inline"));
-    m_viewToggle->setIcon(viewIcon(side, palette().color(QPalette::ButtonText)));
-    m_viewToggle->setToolTip(side ? tr("Showing side by side. Click to switch to inline (Ctrl+T)")
-                                  : tr("Showing inline. Click to switch to side by side (Ctrl+T)"));
+    QAction *acts[] = {m_sideAct, m_leftOnlyAct, m_rightOnlyAct};
+    (m_pane->mode() == DiffPane::Mode::Inline ? m_inlineAct : acts[m_pane->paneVisibility()])->setChecked(true);
 }
 
 void MainWindow::updateEditActions()
@@ -2358,6 +2384,22 @@ void MainWindow::setSideBySide(bool on)
     updateViewToggle();
 }
 
+void MainWindow::setView(int view)
+{
+    if (view == 0) {
+        setSideBySide(false);
+        return;
+    }
+    if (m_pane->mode() != DiffPane::Mode::SideBySide) {
+        setSideBySide(true);
+        if (m_pane->mode() != DiffPane::Mode::SideBySide)
+            return;
+    }
+    Settings::setPaneVisibility(view - 1);
+    m_pane->setPaneVisibility(view - 1);
+    updateViewToggle();
+}
+
 void MainWindow::openSettings()
 {
     SettingsDialog dlg(this, {m_recentMenu, m_languageMenu}, this);
@@ -2613,16 +2655,21 @@ void MainWindow::runSearch()
         *m_searchCancel = true; // stop any search still running
     const SearchQuery q = m_search->query();
     m_matchCounts.clear();
+    const auto scope = m_search->scope();
+    if (scope != SearchBar::Scope::AllChanges) {
+        m_results->hide();
+        m_results->clear();
+    }
     if (q.isEmpty() || !q.isValid()) {
         m_pane->clearSearch();
         m_files->setMatchCounts({});
+        m_results->clear();
         if (!q.isEmpty())
             m_search->setResult(tr("Invalid regex: %1").arg(q.errorString()), true);
         else
             m_search->setResult(QString());
         return;
     }
-    const auto scope = m_search->scope();
     if (scope == SearchBar::Scope::Selection && !m_pane->hasSearchSelection()) {
         m_pane->clearSearch();
         m_files->setMatchCounts({});
@@ -2640,6 +2687,8 @@ void MainWindow::runSearch()
     // All changes: load and search every file in the background, with progress.
     struct SearchResult {
         QHash<int, int> counts;
+        QHash<int, QVector<SearchResults::Hit>> hits;
+        bool limited = false; // stopped listing hits at SearchResults::kMaxHits
         QHash<int, FileDiff> loaded;
         bool cancelled = false;
     };
@@ -2649,10 +2698,13 @@ void MainWindow::runSearch()
     m_searchBusy = true;
     m_search->setBusy(true);
     m_search->setResult(tr("Searching…"));
+    m_results->setStatus(tr("Searching…"));
+    m_results->show();
     QPointer<MainWindow> self(this);
     runJob<SearchResult>(
         [repo = m_repo, cmp = m_cmp, changes = m_changes, cache = m_diffCache, q, cancel, self, gen] {
             SearchResult r;
+            int listed = 0; // hits kept for the results pane
             for (int i = 0; i < changes.size(); ++i) {
                 if (*cancel) {
                     r.cancelled = true;
@@ -2666,15 +2718,35 @@ void MainWindow::runSearch()
                     d = repo.loadDiff(changes[i], cmp, &error);
                     r.loaded.insert(i, d);
                 }
-                if (const int n = int(findInDiff(d, q).size()))
-                    r.counts.insert(i, n);
+                const QVector<LineMatch> found = findInDiff(d, q);
+                if (!found.isEmpty())
+                    r.counts.insert(i, int(found.size()));
+                // Each match for the results pane, up to the cap.
+                for (int k = 0; k < found.size(); ++k) {
+                    if (listed >= SearchResults::kMaxHits) {
+                        r.limited = true;
+                        break;
+                    }
+                    const DiffLine &line = d.lines[found[k].lineIndex];
+                    SearchResults::Hit h;
+                    h.match = k;
+                    h.kind = line.kind;
+                    h.line = line.kind == LineKind::Removed ? line.oldNo : line.newNo;
+                    h.span = found[k].span;
+                    h.text = SearchResults::excerpt(line.text, &h.span);
+                    r.hits[i].push_back(h);
+                    ++listed;
+                }
                 if (i % 10 == 9) {
                     const int done = i + 1, total = int(changes.size());
                     QMetaObject::invokeMethod(
                         self.data(),
                         [self, gen, done, total] {
-                            if (self && self->m_searchGen == gen && self->m_searchBusy)
-                                self->m_search->setResult(tr("Searching… %1 of %2 files").arg(done).arg(total));
+                            if (self && self->m_searchGen == gen && self->m_searchBusy) {
+                                const QString text = tr("Searching… %1 of %2 files").arg(done).arg(total);
+                                self->m_search->setResult(text);
+                                self->m_results->setStatus(text);
+                            }
                         },
                         Qt::QueuedConnection);
                 }
@@ -2690,8 +2762,18 @@ void MainWindow::runSearch()
                 m_diffCache.insert(it.key(), it.value());
             if (r.cancelled) {
                 m_search->setResult(tr("Stopped"));
+                m_results->setStatus(tr("Stopped"));
                 return;
             }
+            // The results pane, in the file list's order.
+            QVector<SearchResults::File> files;
+            for (int i : m_files->displayOrder(true)) {
+                if (!r.counts.contains(i) || i >= m_changes.size())
+                    continue;
+                files.push_back({i, m_changes[i].path, r.counts.value(i), r.hits.value(i)});
+            }
+            m_results->setResults(q.text(), files, r.limited);
+            m_results->show();
             m_matchCounts = r.counts;
             m_files->setMatchCounts(m_matchCounts);
             m_pane->setSearch(q, DiffPane::SearchScope::File);
@@ -2734,10 +2816,31 @@ void MainWindow::searchNext(bool forward)
     }
 }
 
+void MainWindow::openSearchHit(int file, int match)
+{
+    if (file < 0 || file >= m_changes.size())
+        return;
+    auto go = [this, match] {
+        m_pane->goToMatch(match);
+        updateSearchResult();
+    };
+    if (file == m_shownIndex && m_files->currentIndex() == file) {
+        go();
+        return;
+    }
+    m_afterFileLoad = go;
+    if (!m_files->selectIndex(file)) {
+        m_afterFileLoad = nullptr;
+        statusBar()->showMessage(tr("%1 is hidden in the file list (filter or file types)").arg(m_changes[file].path), 5000);
+    }
+}
+
 void MainWindow::updateSearchResult()
 {
     if (m_search->isHidden())
         return;
+    if (m_results->isVisible())
+        m_results->setCurrent(m_shownIndex, m_pane->currentMatch());
     const int n = m_pane->matchCount();
     const int cur = m_pane->currentMatch();
     QString text;

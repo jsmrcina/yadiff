@@ -92,6 +92,7 @@ public:
 
     // Which panes side-by-side shows: 0 both, 1 left only, 2 right only.
     void setPaneVisibility(int which);
+    int paneVisibility() const { return m_paneVisibility; }
     void setShowLineNumbers(bool on);
     void setSyntaxEnabled(bool on);
     void setHighlightClickedWord(bool on);
@@ -186,6 +187,7 @@ public:
 signals:
     void currentChangeChanged(int index, int count);
     void modeChanged(Mode mode);
+    void paneVisibilityChanged(int which); // only when the pane changes it itself (to show a match)
     void modifiedChanged(bool modified);
     void copyChangeRequested(int chunk, bool toNewSide);
     void searchResultsChanged(int count, int current);

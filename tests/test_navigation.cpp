@@ -14,6 +14,7 @@
 #include "NewComparisonDialog.h"
 #include "PrReview.h"
 #include "SearchBar.h"
+#include "SearchResults.h"
 #include "SettingsDialog.h"
 #include "Shortcuts.h"
 #include "TableDiffView.h"
@@ -340,17 +341,42 @@ private slots:
         auto repo = GitRepo::open(d, &error);
         MainWindow w(std::move(*repo), Comparison{});
         auto *pane = w.findChild<DiffPane *>();
-        QToolButton *toggle = nullptr;
-        for (QToolButton *b : w.findChildren<QToolButton *>())
-            if (b->text() == QStringLiteral("Side by side") || b->text() == QStringLiteral("Inline"))
-                toggle = b;
-        QVERIFY(toggle);
-        const auto before = pane->mode();
-        toggle->click();
-        QVERIFY(pane->mode() != before);
-        QCOMPARE(toggle->text(), pane->mode() == DiffPane::Mode::Inline ? QStringLiteral("Inline") : QStringLiteral("Side by side"));
-        toggle->click();
-        QCOMPARE(pane->mode(), before);
+        // A button per view in the toolbar: inline, side by side, left only, right only.
+        auto button = [&](const QString &text) -> QToolButton * {
+            for (QToolButton *b : w.findChildren<QToolButton *>())
+                if (b->defaultAction() && b->defaultAction()->iconText() == text)
+                    return b;
+            return nullptr;
+        };
+        QToolButton *inl = button(QStringLiteral("Inline")), *side = button(QStringLiteral("Side by side")),
+                    *left = button(QStringLiteral("Left")), *right = button(QStringLiteral("Right"));
+        QVERIFY(inl && side && left && right);
+        inl->click();
+        QCOMPARE(pane->mode(), DiffPane::Mode::Inline);
+        QVERIFY(inl->isChecked() && !side->isChecked());
+        left->click();
+        QCOMPARE(pane->mode(), DiffPane::Mode::SideBySide);
+        QCOMPARE(pane->paneVisibility(), 1);
+        QVERIFY(left->isChecked() && !inl->isChecked());
+        right->click();
+        QCOMPARE(pane->paneVisibility(), 2);
+        // Ctrl+T goes inline and back to the same one side.
+        action(w, QStringLiteral("Toggle inline / side by side"))->trigger();
+        QVERIFY(inl->isChecked());
+        action(w, QStringLiteral("Toggle inline / side by side"))->trigger();
+        QVERIFY(right->isChecked());
+        // A match on the hidden side brings both back.
+        pane->setSearch(SearchQuery(QStringLiteral("2"), false, false), DiffPane::SearchScope::File);
+        QVERIFY(pane->matchCount() > 0);
+        pane->goToMatch(0); // "line 2" was removed: on the left
+        QCOMPARE(pane->paneVisibility(), 0);
+        QVERIFY(side->isChecked());
+        pane->clearSearch();
+        right->click();
+        side->click();
+        QCOMPARE(pane->paneVisibility(), 0);
+        QVERIFY(side->isChecked());
+        QCOMPARE(Settings::paneVisibility(), 0);
     }
 
     void contextMenuCopiesChangeAsDiff()
@@ -571,10 +597,10 @@ private slots:
         QCOMPARE(bar->scope(), SearchBar::Scope::File);
         QTest::keyClick(bar, Qt::Key_Escape);
 
-        // All changes through the search bar: Enter past the last match moves to b.txt.
-        QTest::keyClick(&w, Qt::Key_F, Qt::ControlModifier);
+        // All changes (Ctrl+Shift+F): Enter past the last match moves to b.txt.
+        QTest::keyClick(&w, Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
         QVERIFY(bar->isVisible());
-        bar->setScope(SearchBar::Scope::AllChanges);
+        QCOMPARE(bar->scope(), SearchBar::Scope::AllChanges);
         auto *edit = bar->findChild<QLineEdit *>();
         edit->clear();
         QTRY_COMPARE(pane->matchCount(), 0);
@@ -587,6 +613,54 @@ private slots:
         QTest::keyClick(edit, Qt::Key_Return, Qt::ShiftModifier); // back to a.txt's last match
         QCOMPARE(files->currentIndex(), 0);
         QCOMPARE(pane->currentMatch(), 1);
+
+        // Every match is listed in the results pane, by file; clicking one shows it.
+        auto *results = w.findChild<SearchResults *>();
+        QVERIFY(results && results->isVisible());
+        QCOMPARE(results->fileCount(), 2);
+        QCOMPARE(results->hitCount(), 3);
+        QTreeWidget *tree = results->tree();
+        QCOMPARE(tree->topLevelItem(0)->data(0, Qt::DisplayRole).toString(), QStringLiteral("a.txt"));
+        QCOMPARE(tree->topLevelItem(1)->child(0)->data(0, Qt::DisplayRole).toString(), QStringLiteral("NEEDLE three"));
+        QCOMPARE(tree->currentItem(), tree->topLevelItem(0)->child(1)); // the match shown
+        auto click = [&](QTreeWidgetItem *item) {
+            tree->scrollToItem(item);
+            QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualItemRect(item).center());
+        };
+        click(tree->topLevelItem(1)->child(0));
+        QTRY_COMPARE(files->currentIndex(), 1);
+        QTRY_COMPARE(pane->currentMatch(), 0);
+        click(tree->topLevelItem(0)->child(1));
+        QTRY_COMPARE(files->currentIndex(), 0);
+        QTRY_COMPARE(pane->currentMatch(), 1);
+        click(tree->topLevelItem(0)->child(0)); // same file
+        QCOMPARE(pane->currentMatch(), 0);
+        // Clicking a file folds its matches away.
+        click(tree->topLevelItem(0));
+        QVERIFY(!tree->topLevelItem(0)->isExpanded());
+        if (const QString grab = qEnvironmentVariable("YADIFF_TEST_GRAB"); !grab.isEmpty()) {
+            tree->topLevelItem(0)->setExpanded(true);
+            w.resize(1200, 800);
+            QTest::qWait(50);
+            w.grab().save(grab + QStringLiteral("/search-results.png"));
+        }
+        // This file only: no results pane. Closing the find bar closes it too.
+        bar->setScope(SearchBar::Scope::File);
+        QTRY_VERIFY(results->isHidden());
+        bar->setScope(SearchBar::Scope::AllChanges);
+        QTRY_VERIFY(results->isVisible());
+        QTest::keyClick(edit, Qt::Key_Escape);
+        QVERIFY(results->isHidden());
+
+        // Long lines are cut around the match, which stays marked.
+        Span sp{500, 6};
+        const QString longLine = QStringLiteral("    ") + QString(496, u'x') + QStringLiteral("needle") + QString(500, u'y');
+        const QString cut = SearchResults::excerpt(longLine, &sp);
+        QVERIFY(cut.size() <= SearchResults::kMaxLine + 2);
+        QCOMPARE(cut.mid(sp.start, sp.length), QStringLiteral("needle"));
+        Span indented{4, 3};
+        QCOMPARE(SearchResults::excerpt(QStringLiteral("    abc  "), &indented), QStringLiteral("abc"));
+        QCOMPARE(indented.start, 0);
     }
 
     void editAndSaveWorkingTreeFile()
@@ -1849,7 +1923,7 @@ private slots:
         QVERIFY(left && right);
         action(w, QStringLiteral("Show right only"))->trigger();
         QVERIFY(!left->isVisible() && right->isVisible());
-        action(w, QStringLiteral("Show both"))->trigger();
+        action(w, QStringLiteral("Side by side"))->trigger();
         QVERIFY(left->isVisible());
         const int gutter = right->gutterWidth();
         action(w, QStringLiteral("Show line numbers"))->setChecked(false);
@@ -1953,12 +2027,12 @@ private slots:
             QVERIFY(listed.contains(QStringLiteral("Window/Filter files")));
 
             // A new shortcut; taking one another command has moves it (once confirmed).
-            QVERIFY(dlg.assign(find, {QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F)}));
-            QVERIFY(dlg.assign(find, {QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F), QKeySequence(Qt::ALT | Qt::Key_Down)}, false));
+            QVERIFY(dlg.assign(find, {QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_J)}));
+            QVERIFY(dlg.assign(find, {QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_J), QKeySequence(Qt::ALT | Qt::Key_Down)}, false));
             QVERIFY(dlg.pending(next).isEmpty());
             QCOMPARE(find->shortcuts(), Shortcuts::defaults(find)); // not until Apply
             dlg.applyShortcuts();
-            QCOMPARE(find->shortcut(), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
+            QCOMPARE(find->shortcut(), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_J));
             QVERIFY(next->shortcuts().isEmpty());
             QVERIFY(!next->toolTip().contains(QStringLiteral("Alt+Down"))); // the tooltip follows
 
@@ -2004,7 +2078,7 @@ private slots:
         {
             auto repo2 = GitRepo::open(tmp.path(), &error);
             MainWindow w2(std::move(*repo2), Comparison{});
-            QCOMPARE(action(w2, QStringLiteral("Find…"))->shortcut(), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F));
+            QCOMPARE(action(w2, QStringLiteral("Find…"))->shortcut(), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_J));
             QVERIFY(action(w2, QStringLiteral("Next change"))->shortcuts().isEmpty());
         }
         {

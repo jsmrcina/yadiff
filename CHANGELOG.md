@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.0 (2026-12-17)
+
+- **Find in all files with Ctrl+Shift+F, with a results pane.** It opens the find bar on All
+  changes, starting from the selected word, and lists every match under the diff, grouped by
+  file, with its line number and the match marked. Click a match to go to it. It's also in the
+  Edit menu.
+- **Left only and right only in the toolbar.** The view toggle is now four buttons: inline, side
+  by side, left only and right only. In the View menu they are one choice of four, and Side by
+  side shows both sides (it replaces Show both, keeping its Ctrl+Alt+3).
+- **Fix: in left-only or right-only view, Find could go to a match on the hidden side.** Now an
+  unchanged line shows on the visible side, and a match on a hidden changed line brings both
+  sides back.
+
 ## 1.3.2 (2026-12-09)
 
 - **Fix: collapsing a review thread could crash yadiff.** Clicking the thread's ▾ (or a collapsed

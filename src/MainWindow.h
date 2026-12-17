@@ -36,6 +36,7 @@ class QMenu;
 class QTimer;
 class QToolButton;
 class SearchBar;
+class SearchResults;
 
 class MainWindow : public QMainWindow
 {
@@ -121,6 +122,7 @@ private:
     void nextChange();
     void prevChange();
     void setSideBySide(bool on);
+    void setView(int view); // 0 inline, 1 side by side, 2 left only, 3 right only
     void setAllChanges(bool on);
     void setDiffOptions(const DiffOptions &o);
     void syncOptionControls();
@@ -210,6 +212,7 @@ private:
     void runSearch();
     void searchNext(bool forward);
     void updateSearchResult();
+    void openSearchHit(int file, int match); // from the results pane
 
     // Reload when files change.
     void pollForChanges();
@@ -262,6 +265,7 @@ private:
     FileList *m_files = nullptr;
     DiffPane *m_pane = nullptr;
     SearchBar *m_search = nullptr;
+    SearchResults *m_results = nullptr;
     QLabel *m_summary = nullptr;
     class QProgressBar *m_busyBar = nullptr;
     class QToolButton *m_voteButton = nullptr;
@@ -324,7 +328,7 @@ private:
     QAction *m_swapAct = nullptr;
     QAction *m_editLeftAct = nullptr;
     QAction *m_editRightAct = nullptr;
-    QActionGroup *m_paneGroup = nullptr;
+    QActionGroup *m_viewGroup = nullptr;
     QMenu *m_languageMenu = nullptr;
     QMenu *m_themeMenu = nullptr;
     QString m_customTitle;
@@ -350,7 +354,6 @@ private:
     bool m_historyBusy = false;
     quint64 m_historyGen = 0;
 
-    QToolButton *m_viewToggle = nullptr;
     QToolButton *m_whitespaceToggle = nullptr;
     QToolButton *m_editToggle = nullptr;
     QComboBox *m_scopeCombo = nullptr;
@@ -362,6 +365,8 @@ private:
     QAction *m_toggleViewAct = nullptr;
     QAction *m_inlineAct = nullptr;
     QAction *m_sideAct = nullptr;
+    QAction *m_leftOnlyAct = nullptr;
+    QAction *m_rightOnlyAct = nullptr;
     QAction *m_allChangesAct = nullptr;
     QAction *m_vsHeadAct = nullptr;
     QAction *m_collapseAct = nullptr;

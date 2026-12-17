@@ -80,8 +80,9 @@ right-click menu.
   - Mark identical files, meaning no differences with the current options.
   - Hide marked files and Select marked files.
   - Ctrl+Shift+M marks a file and moves to the next one.
-- **Diff pane** on the right, inline or side by side. One toolbar button toggles between them, and
-  Ctrl+T does the same. Both views show editor-style line numbers, and inline shows old and new.
+- **Diff pane** on the right: inline, side by side, left only or right only. Four toolbar buttons
+  pick one (Ctrl+1, Ctrl+2, Ctrl+Alt+1, Ctrl+Alt+2), and Ctrl+T toggles inline and side by side.
+  A find match on a hidden side brings both sides back. Both views show editor-style line numbers, and inline shows old and new.
 - **Diff algorithm and options.** Set the algorithm from the toolbar drop-down or Options → Diff
   algorithm. Patience (the default), Histogram, Myers and Minimal are git's. Myers LCS and Heckel
   isolation are yadiff's own:
@@ -133,6 +134,11 @@ right-click menu.
   the next and previous match, as do Enter and Shift+Enter in the find bar. Past the last match it
   goes round to the first, and the other way round. With All changes, stepping past the last match
   moves to the next file that has matches, and those files are shown in bold.
+- **Find in all files** (Ctrl+Shift+F) opens the find bar on All changes, starting from the
+  selected word. A results pane under the diff lists every match by file, with its line number,
+  + or − for added and removed lines, and the match marked. Click a match (or press Enter on it)
+  to show it; click a file to fold its matches. Up to 5,000 matches are listed. Closing the find
+  bar closes the pane.
 - **Per-file line counts** such as "+12 −3" appear in the file list when there is room, and totals
   appear in the status bar.
 - **Edit the working-tree side** with Ctrl+E or the Edit button, then save with Ctrl+S. Editing
@@ -366,7 +372,7 @@ right-click menu.
 - **git difftool:** `yadiff --register-difftool`, or File → Register as git difftool, sets
   `difftool.yadiff.cmd` in `~/.gitconfig` and makes yadiff the default tool. Then
   `git difftool` opens yadiff file by file, and `git difftool -d` compares whole directories.
-- **Ignore whitespace** is a toolbar button next to the view toggle, also on Ctrl+Shift+W. It is
+- **Ignore whitespace** is a toolbar button next to the view buttons, also on Ctrl+Shift+W. It is
   the same switch as Options → Ignore all whitespace (`git diff -w`). Lines that differ only in
   whitespace stop counting as changes, and files with only whitespace changes leave the list.
 - **Word-level highlights** within edited lines. Similar removed and added lines are paired, so
@@ -428,14 +434,15 @@ computed by yadiff.
     and Copy for code review, which gives the path and line range, then the code.
   - Select all, copying the left or right file's path, and comparing the clipboard with either
     file.
-  - Find (F3), Find next (F8) and Find previous (F7). Highlight clicked word, and Go to line
-    (Ctrl+G).
+  - Find (F3), Find in all files (Ctrl+Shift+F), Find next (F8) and Find previous (F7). Highlight
+    clicked word, and Go to line (Ctrl+G).
   - Set editor, and Edit left or right file in it. `{file}` and `{line}` are filled in; a commit's
     side opens as a read-only copy.
   - Editing the right side in place, applying a change to either side, staging, unstaging or
     discarding the current change or selected lines, and change, file and commit navigation.
 - **View:**
-  - Inline or side by side, and Show both, left only or right only.
+  - Inline, Side by side, Show left only and Show right only (one of the four), and Toggle inline /
+    side by side.
   - Language, syntax highlighting on or off, show whitespace, show line numbers, word wrap, tab
     width, and zoom (Ctrl++, Ctrl+-, and Ctrl+0 for 100%).
   - Collapse unchanged regions, expand or collapse review comments, hide resolved review
@@ -738,7 +745,7 @@ overview and pushes).
 | `src/GitRepo.*` | Runs `git`, lists changed files, loads one file's diff, fingerprints file versions |
 | `src/GitHubPr.*` | Parses PR links, resolves them with `gh`, fetches them |
 | `src/DiffFormat.*` | Unified-diff text and coloured HTML for copying |
-| `src/Search.*`, `src/SearchBar.*` | Find: query matching, and the find bar |
+| `src/Search.*`, `src/SearchBar.*`, `src/SearchResults.*` | Find: query matching, the find bar, and the find-in-all-files results pane |
 | `src/TextFile.*` | Reading and writing on-disk sides, applying a change to a file |
 | `src/Syntax.*` | KSyntaxHighlighting wrapper (no-op without it) |
 | `src/Theme.*` | Colour themes: window palette, syntax theme, default diff colours |

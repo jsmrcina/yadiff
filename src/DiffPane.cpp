@@ -1562,14 +1562,25 @@ void DiffPane::revealMatch(int index)
     CodeView *v = m_inline;
     int row = m_inlineRowOfLine.value(m.lineIndex, -1);
     if (m_mode == Mode::SideBySide) {
-        const bool onLeft = kind == LineKind::Removed;
+        // The side the line is on; an unchanged line is on both, so the one shown. A
+        // changed line on the hidden side brings both sides back.
+        bool onLeft = kind == LineKind::Removed;
+        if (kind == LineKind::Equal && m_paneVisibility != 0)
+            onLeft = m_paneVisibility == 1;
+        else if (m_paneVisibility == (onLeft ? 2 : 1)) {
+            setPaneVisibility(0);
+            emit paneVisibilityChanged(0);
+            emit hint(onLeft ? tr("Showing both sides: the match is on the left")
+                             : tr("Showing both sides: the match is on the right"));
+        }
         v = onLeft ? m_left : m_right;
         row = (onLeft ? m_leftRowOfLine : m_rightRowOfLine).value(m.lineIndex, -1);
     }
     if (row >= 0) {
         if (m_mode == Mode::SideBySide) {
-            m_right->scrollToRow(row);
-            m_left->verticalScrollBar()->setValue(m_right->verticalScrollBar()->value());
+            CodeView *other = v == m_left ? m_right : m_left;
+            v->scrollToRow(row);
+            other->verticalScrollBar()->setValue(v->verticalScrollBar()->value());
         } else {
             v->scrollToRow(row);
         }
